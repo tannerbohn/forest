@@ -76,6 +76,7 @@ class NoteTreeWidget(ScrollView):
         Binding("right", "zoom_in()", "Zoom in", show=True),
         Binding("space", "toggle_node()", "Toggle", show=False),
         Binding("h", "cycle_highlight()", "Cycle highlight", show=True),
+        Binding("H", "toggle_focus()", "Focus highlight", show=True),
         Binding("x", "toggle_done()", "Toggle #DONE", show=True),
         Binding("X", "toggle_hide_done()", "Toggle hiding #DONE", show=True),
         Binding("tab", "indent()", "Indent", show=False),
@@ -383,12 +384,12 @@ class NoteTreeWidget(ScrollView):
             # Question marks stand out: leaf-node questions (open/unanswered)
             # more than questions on branch nodes.
             if "?" in body and not node.children:
-                q_var = "HL1"  # "HL3" if  else "HL1"
+                q_var = "HLF"
                 q_color = tvars.get(q_var) or ("red" if not node.children else "green")
                 body = re.sub(r"\?", f"[{q_color}]?[/{q_color}]", body)
             if node.is_highlighted():
                 hashtag = node.get_highlight_hashtag()
-                hl_fallback = {"HL1": "green", "HL2": "yellow", "HL3": "red"}
+                hl_fallback = {"HL1": "green", "HL2": "yellow", "HL3": "red", "HLF": "blue"}
                 hl = tvars.get(hashtag) or hl_fallback.get(hashtag)
                 if hl:
                     body = f"[{hl}]{body}[/{hl}]"
@@ -507,6 +508,21 @@ class NoteTreeWidget(ScrollView):
         self.note_tree.push_undo(node)
         node.cycle_highlight()
         if not self._restyle_node(node):
+            self.render()
+            self._fix_cursor_position(node)
+
+    def action_toggle_focus(self):
+        node = self.cursor_node
+        if not node:
+            return
+        # Focus also clears focused ancestors; snapshot them in the same step.
+        ancestors = [] if node.is_focus() else node.focused_ancestors()
+        self.note_tree.push_undo(node, *ancestors)
+        changed = [node] + node.toggle_focus()
+        self.note_tree.has_unsaved_operations = True
+        # Ancestors above the context aren't displayed; only restyle visible ones.
+        visible = [n for n in changed if id(n) in self.node_first_row]
+        if not all(self._restyle_node(n) for n in visible):
             self.render()
             self._fix_cursor_position(node)
 

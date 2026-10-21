@@ -22,7 +22,7 @@ class DoodlePane(Static):
     ALLOW_SELECT = False
 
     CANVAS_HEIGHT = 60  # terminal rows; row 0 = color indicator, rows 1.. drawable
-    COLOR_KEYS = ("foreground", "HL1", None)  # None = eraser
+    COLOR_KEYS = ("foreground", "HLF", None)  # None = eraser
     OPACITY = 0.5
     ANCESTOR_OPACITY = 0.2
     ERASE_RADIUS_X = 2  # cells erased left/right from the cursor
@@ -72,7 +72,7 @@ class DoodlePane(Static):
             focused = self.has_focus
         tv = self.app.theme_variables
         panel = Color.parse(tv.get("panel", "#000000"))
-        active_color = Color.parse(tv.get("HL1", "#ffffff")) if focused else panel
+        active_color = Color.parse(tv.get("HLF", "#ffffff")) if focused else panel
         border = ("vkey", active_color)
         no_border = ("none", panel)
         if getattr(self, "_side", "right") == "left":

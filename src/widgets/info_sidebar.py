@@ -88,14 +88,14 @@ class InfoSidebar(OptionList):
 
     def _apply_border(self, focused: bool | None = None):
         # Draw only the divider edge (the side facing the center of the screen),
-        # in HL1 while focused and the panel color otherwise. Set all four edges
+        # in HLF while focused and the panel color otherwise. Set all four edges
         # inline (inline styles beat the OptionList :focus rule that would
         # otherwise re-add a full `tall` border on focus).
         if focused is None:
             focused = self.has_focus
         tv = self.app.theme_variables
         panel = Color.parse(tv.get("panel", "#000000"))
-        active_color = Color.parse(tv.get("HL1", "#ffffff")) if focused else panel
+        active_color = Color.parse(tv.get("HLF", "#ffffff")) if focused else panel
         border = ("vkey", active_color)
         no_border = ("none", panel)
         self.styles.border_top = no_border
@@ -329,7 +329,7 @@ class InfoSidebar(OptionList):
         )
         today_ymd = _date.today().strftime("%Y-%m-%d")
         today_md = _date.today().strftime("%m-%d")
-        hl1 = self.app.theme_variables.get("HL1", "white")
+        hl1 = self.app.theme_variables.get("HLF", "white")
         strip_re = r"\[\d{4}-\d{2}-\d{2}.*?\]\s*"
 
         options = expiring + [self._header(f"-{before} / +{after} days"), self._blank()]
@@ -446,6 +446,7 @@ class InfoSidebar(OptionList):
                 line("u/d", "Move note up/down"),
                 line("tab/S-tab", "Indent/deindent"),
                 line("h", "Cycle highlight"),
+                line("H", "Focus highlight (clears ancestors')"),
                 line("x", "Toggle #DONE"),
                 line("X", "Toggle hiding #DONE notes"),
                 line("c", "Copy (press again to uncopy)"),
@@ -503,7 +504,7 @@ class InfoSidebar(OptionList):
         options = []
 
         copied_nodes = self.app.note_tree.copied_nodes
-        hl1 = self.app.theme_variables.get("HL1", "white")
+        hl1 = self.app.theme_variables.get("HLF", "white")
 
         search = getattr(self.app, "_search", None)
         if (

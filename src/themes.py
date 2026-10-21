@@ -13,7 +13,7 @@ forest_bkg = "#110d08"  # rich dark soil
 forest = Theme(
     name="forest",
     primary="#2b2418",  # warm brown for selected line in info table
-    secondary="#18aee9",  # same as HL1
+    secondary="#18aee9",  # same as HLF
     foreground="#d0c6a8",  # aged parchment by firelight
     background=forest_bkg,  # background margins color
     surface=forest_bkg,  # main background
@@ -24,7 +24,8 @@ forest = Theme(
         "footer-key-foreground": "white",
         "input-selection-background": "white 15%",
         "dim-text": "#4a4232",  # fallen leaves - completed notes
-        "HL1": "#18aee9",  # vivid sky blue - primary highlight
+        "HL1": "#8aad6e",  # same as age-color-0 - primary highlight
+        "HLF": "#18aee9",  # focus highlight (H)
         "HL2": "#deb650",  # dappled sunlight - ideas
         "HL3": "#d16835",  # glowing embers - high importance
         "cursor-arrow": "white",  # current-line indicator
@@ -52,7 +53,7 @@ forest_light_bkg = "#d4c7ae"  # sunlit parchment
 forest_light = Theme(
     name="forest_light",
     primary="#c4b898",  # warm tan for selected line in info table
-    secondary="#0878b8",  # same as HL1
+    secondary="#0878b8",  # same as HLF
     foreground="#2a2215",  # dark bark text
     background=forest_light_bkg,  # sunlit parchment
     surface=forest_light_bkg,  # main background
@@ -63,7 +64,8 @@ forest_light = Theme(
         "footer-key-foreground": "#2a2215",
         "input-selection-background": "#2a2215 15%",
         "dim-text": "#a89878",  # faded parchment - completed notes
-        "HL1": "#0878b8",  # vivid cerulean - primary highlight
+        "HL1": "#5a8a3e",  # same as age-color-0 - primary highlight
+        "HLF": "#0878b8",  # focus highlight (H)
         "HL2": "#a68520",  # deeper gold - ideas
         "HL3": "#b84f20",  # deeper ember - high importance
         "cursor-arrow": "#2a2215",  # dark bark indicator
@@ -100,7 +102,8 @@ verve = Theme(
         "footer-key-foreground": "#eb6f92",  # Punchy rose accent
         "input-selection-background": "white 20%",
         "dim-text": "#6e6a86",  # Muted slate for completed tasks
-        "HL1": "#9ccfd8",  # Ethereal foam green (Creative Spark 1)
+        "HL1": "#ebbcba",  # same as age-color-0 - primary highlight
+        "HLF": "#9ccfd8",  # focus highlight (H)
         "HL2": "#f6c177",  # Saffron/Gold (Creative Spark 2)
         "HL3": "#eb6f92",  # Energetic Rose (Creative Spark 3)
         "cursor-arrow": "#c4a7e7",  # Bright lilac indicator
@@ -139,7 +142,8 @@ blue_crt = Theme(
         "footer-key-foreground": "#14f7ff",
         "input-selection-background": "#08a7ee 20%",
         "dim-text": "#1a5566",  # burnt-in, barely lit - completed notes
-        "HL1": "#14f7ff",  # first step above the resting glow
+        "HL1": "#14f7ff",  # same as age-color-0 - primary highlight
+        "HLF": "#14f7ff",  # focus highlight (H)
         "HL2": "#7ffaff",  # brighter - ideas
         "HL3": "#e8fdff",  # white-hot beam bloom - high importance
         "cursor-arrow": "#e8fdff",  # current-line indicator

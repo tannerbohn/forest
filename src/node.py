@@ -14,6 +14,10 @@ logger = logging.getLogger(__name__)
 _uid_counter = itertools.count()
 
 
+# Index of #HLF in Node.HIGHLIGHT_HASHTAGS.
+FOCUS_INDEX = 3
+
+
 class Node:
     def __init__(self, parent, text, depth=0, is_collapsed=False):
         self.parent = parent
@@ -29,12 +33,14 @@ class Node:
         self.index = 0
 
         # TODO: find a nice way to make sure the number of highlights is synched between the palette file and this list
-        self.HIGHLIGHT_HASHTAGS = [f"#HL{i+1}" for i in range(3)]
+        # The last entry (#HLF) is the "focus" highlight, set with H rather than
+        # cycled by h; setting it clears focus from all ancestors.
+        self.HIGHLIGHT_HASHTAGS = ["#HL1", "#HL2", "#HL3", "#HLF"]
         self.highlight_index = None
         if "#HL" in self.text:
             for w in self.text.split()[-3:]:
                 if w in self.HIGHLIGHT_HASHTAGS:
-                    self.highlight_index = int(w[-1]) - 1
+                    self.highlight_index = self.HIGHLIGHT_HASHTAGS.index(w)
                     break
 
         self.expiry_datetime = None
@@ -91,7 +97,7 @@ class Node:
         return matches
 
     def get_highlight_hashtag(self):
-        matches = re.findall(r"\B#(HL[123])", self.text)
+        matches = re.findall(r"\B#(HL[123F])", self.text)
         if matches:
             return matches[0]
         else:
@@ -318,23 +324,50 @@ class Node:
             # if it is done, but there's no #DONE in the text, it means that a parent/ancestor is marked as done,
             #   in which case, don't do anything
 
-    def cycle_highlight(self):
+    def is_focus(self):
+        return self.highlight_index == FOCUS_INDEX
+
+    def _set_highlight(self, index):
+        """Replace any highlight hashtag with the one at `index` (None clears)."""
         words = self.text.split()
-
-        if not self.is_highlighted():
-            words.append(self.HIGHLIGHT_HASHTAGS[0])
-            self.highlight_index = 0
-
-        else:
-            words.remove(self.HIGHLIGHT_HASHTAGS[self.highlight_index])
-            self.highlight_index = self.highlight_index + 1
-            if self.highlight_index >= len(self.HIGHLIGHT_HASHTAGS):
-                self.highlight_index = None
-
-            if self.highlight_index is not None:
-                words.append(self.HIGHLIGHT_HASHTAGS[self.highlight_index])
-
+        if self.is_highlighted():
+            tag = self.HIGHLIGHT_HASHTAGS[self.highlight_index]
+            if tag in words:
+                words.remove(tag)
+        self.highlight_index = index
+        if index is not None:
+            words.append(self.HIGHLIGHT_HASHTAGS[index])
         self.text = " ".join(words)
+
+    def cycle_highlight(self):
+        """h: none -> HL1 -> HL2 -> HL3 -> none. A focus note restarts at HL1."""
+        idx = self.highlight_index
+        if idx is None or idx == FOCUS_INDEX:
+            nxt = 0
+        else:
+            nxt = idx + 1 if idx + 1 < FOCUS_INDEX else None
+        self._set_highlight(nxt)
+
+    def focused_ancestors(self):
+        ancestors = []
+        node = self.parent
+        while node is not None:
+            if node.is_focus():
+                ancestors.append(node)
+            node = node.parent
+        return ancestors
+
+    def toggle_focus(self):
+        """H: toggle the focus highlight. Setting it replaces any h highlight
+        and clears focus from ancestors. Returns the ancestors it changed."""
+        if self.is_focus():
+            self._set_highlight(None)
+            return []
+        self._set_highlight(FOCUS_INDEX)
+        cleared = self.focused_ancestors()
+        for a in cleared:
+            a._set_highlight(None)
+        return cleared
 
     def get_days_old(self, recurse=False):
         days = (datetime.now() - self.creation_time).days

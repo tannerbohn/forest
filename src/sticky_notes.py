@@ -17,7 +17,7 @@ _DEFAULT_STICKY_COLORS = [
 ]
 
 # Strip hashtags like #HL1 #HL2 #HL3 #DONE from display text
-_STRIP_TAGS_RE = re.compile(r"\s*#(?:HL[123]|DONE)\b")
+_STRIP_TAGS_RE = re.compile(r"\s*#(?:HL[123F]|DONE)\b")
 
 NOTE_WIDTH = 20
 NOTE_HEIGHT = 10
@@ -316,7 +316,7 @@ class StickyNotesScreen(ModalScreen):
         """Update title bar with filter, focused note path, and index."""
         from rich.text import Text
 
-        hl1 = self.app.theme_variables.get("HL1", "#039ad7")
+        hl1 = self.app.theme_variables.get("HLF", "#039ad7")
         widgets = self._sticky_widgets
         total = len(widgets)
 

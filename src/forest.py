@@ -111,7 +111,7 @@ class ForestApp(App):
         offset: 0 1;
         width: 1fr;
         background: $background;
-        border: $HL1 75%;
+        border: $HLF 75%;
     }
     ScrollView {
         scrollbar-size: 0 0;
@@ -754,8 +754,8 @@ class ForestApp(App):
         if not filter_arg:
             matched = [n for n in all_nodes if n.highlight_index is not None]
             title = "#HL"
-        elif filter_arg in ("#HL1", "#HL2", "#HL3"):
-            hl_idx = int(filter_arg[-1]) - 1
+        elif filter_arg in ("#HL1", "#HL2", "#HL3", "#HLF"):
+            hl_idx = ("#HL1", "#HL2", "#HL3", "#HLF").index(filter_arg)
             matched = [n for n in all_nodes if n.highlight_index == hl_idx]
             title = filter_arg
         else:
@@ -776,6 +776,7 @@ class ForestApp(App):
             0: self.theme_variables.get("HL1", "#039ad7"),
             1: self.theme_variables.get("HL2", "#dca708"),
             2: self.theme_variables.get("HL3", "#c44f1f"),
+            3: self.theme_variables.get("HLF", "#039ad7"),
         }
         self._open_sticky_screen(matched, title, hl_colors)
 

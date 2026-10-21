@@ -63,7 +63,8 @@ Categories of interaction: navigation/zoom (arrows), editing, highlight/done cyc
 
 ### Hashtags
 - `#DONE` — marks complete, dims in UI.
-- `#HL1`/`#HL2`/`#HL3` — color highlighting.
+- `#HL1`/`#HL2`/`#HL3` — color highlighting (cycled with `h`).
+- `#HLF` — focus highlight (`H`): marks current focus point(s); setting it clears `#HLF` from the note's ancestors.
 - `#T-<duration>` — expiring note (see below).
 - `#sum`/`#max`/`#min`/`#avg` — aggregate child `$variable` values.
 

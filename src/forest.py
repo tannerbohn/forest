@@ -103,12 +103,13 @@ class ForestApp(App):
     # CSS_PATH = "forest.tcss"
     CSS = """
     Screen {
-        layers: base overlay;
+        layers: base panes overlay;
     }
     #input-box {
         display: none;
         layer: overlay;
         offset: 0 1;
+        width: 1fr;
         background: $background;
         border: $HL1 75%;
     }
@@ -254,6 +255,24 @@ class ForestApp(App):
 
         self.info_sidebar.apply_layout("right", sidebar_width)
         self.doodle_pane.apply_layout("left", doodle_w)
+        self.sync_command_bar_insets()
+
+    def sync_command_bar_insets(self):
+        # The side panes live on their own layer, so their docks don't squeeze
+        # the command bar. Inset the bar only for panes that are actually
+        # visible, so it spans the full width when they're hidden.
+        bar = getattr(self, "input_widget", None)
+        if bar is None:
+            return
+        sidebar, doodle = self.info_sidebar, self.doodle_pane
+        def pane_width(pane):
+            w = pane.styles.width
+            return int(w.value) if w is not None and w.is_cells else 0
+
+        left = pane_width(doodle) if doodle.pane_visible else 0
+        right = pane_width(sidebar) if sidebar.is_open else 0
+        for w in (bar, self.command_info_panel):
+            w.styles.margin = (0, right, 0, left)
 
     def on_resize(self, event):
         self.call_after_refresh(self._apply_layout)

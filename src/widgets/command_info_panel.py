@@ -16,7 +16,7 @@ class CommandInfoPanel(Static):
         display: none;
         layer: overlay;
         offset: 0 1;
-        width: 100%;
+        width: 1fr;
         height: auto;
         background: $surface;
         background-tint: $panel 10%;

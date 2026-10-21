@@ -13,7 +13,7 @@ class DoodlePane(Static):
         background: $background;
         background-tint: $panel 10%;
         visibility: hidden;
-        layer: overlay;
+        layer: panes;
         offset: 0 1;
         hatch: right $panel;
     }
@@ -91,6 +91,9 @@ class DoodlePane(Static):
         if visible:
             self._apply_border()
             self._refresh_render()
+        sync = getattr(self.app, "sync_command_bar_insets", None)
+        if sync:
+            sync()
 
     def set_context(self, node):
         self._current_node = node

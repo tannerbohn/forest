@@ -16,7 +16,7 @@ class InfoSidebar(OptionList):
         background-tint: $panel 10%;
         width: 0;
         visibility: hidden;
-        layer: overlay;
+        layer: panes;
         offset: 0 1;
         scrollbar-size: 0 0;
         padding: 0 1;
@@ -74,6 +74,9 @@ class InfoSidebar(OptionList):
             self._apply_border()
         else:
             self.styles.visibility = "hidden"
+        sync = getattr(self.app, "sync_command_bar_insets", None)
+        if sync:
+            sync()
 
     def open_panel(self) -> None:
         self._open = True

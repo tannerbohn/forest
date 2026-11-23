@@ -6,6 +6,7 @@ import re
 import textwrap
 import time
 from dataclasses import dataclass
+from functools import partial
 from datetime import datetime
 
 os.environ["COLORTERM"] = "truecolor"
@@ -17,6 +18,9 @@ from textual.binding import Binding
 from textual.theme import Theme
 from textual.widgets import Footer, Input, Markdown, ProgressBar, Tree
 
+import autocomplete
+import llm
+import perspectives
 from config import Config
 from node import Node
 from note_tree import NoteTree
@@ -304,7 +308,11 @@ class ForestApp(App):
 
         # Don't yank the tree out from under an in-progress edit/search; retry on
         # a later tick (baseline untouched, so the change stays pending).
-        if self._node_being_edited is not None or self.in_search_mode():
+        if (
+            self._node_being_edited is not None
+            or self.in_search_mode()
+            or self.info_sidebar.showing_candidates()
+        ):
             return
 
         try:
@@ -499,7 +507,12 @@ class ForestApp(App):
 
     def _copied_refresh_sidebar(self) -> None:
         sidebar = getattr(self, "info_sidebar", None)
-        if sidebar is None or not sidebar.is_open or sidebar._search_results:
+        if (
+            sidebar is None
+            or not sidebar.is_open
+            or sidebar._search_results
+            or sidebar.showing_candidates()
+        ):
             return
         sidebar.update_data()
 
@@ -842,6 +855,212 @@ class ForestApp(App):
             return
         self.info_sidebar.update_data()
 
+    _AUTOCOMPLETE_INITIAL = 3  # options requested when the picker opens
+    _AUTOCOMPLETE_RETRIES = 3  # consecutive duplicate/empty results before giving up on one
+    _ac_session = 0  # bumped per run and on close; stale results are dropped
+
+    def _cmd_autocomplete(self, cmd_str, args_str):
+        """Open the autocomplete picker for the cursor note: a few options stream
+        into the side panel; Enter adds one, Space asks for another, Escape closes."""
+        node = self.note_tree_widget.cursor_node
+        if not node:
+            self.notify("No note selected")
+            return
+        prompt = autocomplete.build_prompt(
+            node,
+            budget=int(self.config.llm_context_chars),
+            context=self.note_tree.context_node,
+        )
+        self._open_picker(node, prompt, "Autocomplete", autocomplete.sanitize, lambda t: t, {})
+
+    def _cmd_perspective(self, cmd_str, args_str):
+        """`perspective <who> [question]`: the persona's reaction to the notes
+        in view, in the same picker as autocomplete (Enter adds the
+        quote as a child, Space asks for another, Escape closes)."""
+        who, _, question = args_str.strip().partition(" ")
+        stem = perspectives.resolve(who) if who else None
+        if stem is None:
+            available = ", ".join(perspectives.names()) or f"none in {perspectives.DIR}"
+            self.notify(f"Usage: perspective <who> [question] — {available}")
+            return
+        node = self.note_tree_widget.cursor_node
+        if not node:
+            self.notify("No note selected")
+            return
+        persona = perspectives.load(stem)
+        prompt = perspectives.build_prompt(
+            self.note_tree.visible_node_list,  # only what's in view
+            node,
+            persona,
+            question.strip() or None,
+            budget=int(self.config.llm_context_chars),
+        )
+        self._open_picker(
+            node,
+            prompt,
+            persona.speaker,
+            partial(perspectives.clean, quotes=persona.own_lines()),
+            partial(perspectives.to_note, persona.speaker),
+            perspectives.COMPLETE_KWARGS,
+        )
+
+    def _open_picker(self, node, prompt, title, clean, to_note, complete_kwargs):
+        """Start a picker run: options for `node` are generated from `prompt`,
+        reduced to one line by `clean`, shown under `title`, and inserted as a
+        child note via `to_note`. Shared by :autocomplete and :perspective."""
+        # A new run supersedes any previous one (its late results are ignored).
+        self._ac_session += 1
+        self._ac_node = node
+        self._ac_prompt = prompt
+        self._ac_title = title
+        self._ac_clean = clean
+        self._ac_to_note = to_note
+        self._ac_complete_kwargs = complete_kwargs
+        tail = "\n".join(prompt.split("\n")[-5:])
+        logging.info(f"PICKER ({title}) prompt: {len(prompt)} chars, ending:\n{tail}")
+        self._ac_options = []  # options still on offer
+        self._ac_seen = set()  # casefolded texts ever offered (incl. inserted)
+        self._ac_inserted = 0
+        self._ac_wanted = self._AUTOCOMPLETE_INITIAL  # options asked for so far
+        self._ac_resolved = 0  # of those, produced (or given up on)
+        self._ac_misses = 0  # consecutive duplicate/empty results
+        self._ac_in_flight = False
+        self._autocomplete_request_next()
+        self._autocomplete_refresh()
+        self._pending_sidebar_focus = True
+
+    def autocomplete_more(self):
+        """Space in the picker: ask for one more option."""
+        self._ac_wanted += 1
+        self._autocomplete_request_next()
+        self._autocomplete_refresh()
+
+    def _autocomplete_generating(self):
+        return self._ac_in_flight or self._ac_resolved < self._ac_wanted
+
+    def _autocomplete_request_next(self):
+        """Start one request if more options are wanted and none is in flight.
+        One at a time: the server serves requests serially anyway, and each
+        reuses the cached prompt prefix. All bookkeeping stays on the UI thread."""
+        if self._ac_in_flight or self._ac_resolved >= self._ac_wanted:
+            return
+        self._ac_in_flight = True
+        session, prompt = self._ac_session, self._ac_prompt
+        temperature = self._autocomplete_temperature()
+        config = self.config
+        kwargs = self._ac_complete_kwargs
+
+        def work():
+            try:
+                raw = llm.complete(prompt, config, temperature, **kwargs)
+                error = None
+            except Exception as e:
+                raw, error = None, e
+            try:
+                self.call_from_thread(self._autocomplete_result, session, raw, error)
+            except RuntimeError:
+                pass  # app has exited
+
+        self.run_worker(work, thread=True, group="autocomplete")
+
+    def _autocomplete_temperature(self):
+        # Keyed on the option being generated: past the first few, each new
+        # option runs a little hotter.
+        return autocomplete.temperature_for(self._ac_resolved, self._AUTOCOMPLETE_INITIAL)
+
+    def _autocomplete_result(self, session, raw, error):
+        if session != self._ac_session:
+            return
+        self._ac_in_flight = False
+        if not self.info_sidebar.showing_candidates():
+            # The panel was switched away from the picker: abandon the run.
+            self._ac_session += 1
+            return
+        if error is not None:
+            logging.error(f"{self._ac_title} failed: {error}")
+            self.notify(f"{self._ac_title} failed: {error}", severity="error")
+            self._ac_wanted = self._ac_resolved  # stop; Space retries
+        else:
+            logging.info(f"PICKER ({self._ac_title}) raw response: {raw!r}")
+            text = self._ac_clean(raw)
+            if text and text.casefold() not in self._ac_seen:
+                self._ac_seen.add(text.casefold())
+                self._ac_options.append(text)
+                self._ac_resolved += 1
+                self._ac_misses = 0
+            else:
+                self._ac_misses += 1
+                if self._ac_misses >= self._AUTOCOMPLETE_RETRIES:
+                    self._ac_resolved += 1  # give up on this one
+                    self._ac_misses = 0
+        self._autocomplete_request_next()
+        if not self._ac_options and not self._autocomplete_generating():
+            if error is None and not self._ac_inserted:
+                self.notify(f"{self._ac_title} returned nothing usable")
+            self.cancel_autocomplete()
+            return
+        self._autocomplete_refresh()
+
+    def _autocomplete_refresh(self):
+        temp = self._autocomplete_temperature()
+        if self._autocomplete_generating():
+            status = f"generating… (temp {temp:g})"
+        else:
+            status = f"space: one more (temp {temp:g})"
+        self.info_sidebar.show_candidates(self._ac_options, status, title=self._ac_title)
+
+    def accept_autocomplete(self, text):
+        """Enter/click on an option: insert it and drop it from the list. The
+        picker stays open for more picks until Escape, or until it runs out of
+        options with nothing left generating."""
+        if not self._insert_autocomplete(text):
+            self.cancel_autocomplete()
+            return
+        self._ac_inserted += 1
+        self._ac_options = [o for o in self._ac_options if o is not text]
+        if not self._ac_options and not self._autocomplete_generating():
+            self.cancel_autocomplete()
+            return
+        self._autocomplete_refresh()
+
+    def cancel_autocomplete(self):
+        """Escape in the picker (also stops any remaining requests)."""
+        self._ac_session += 1
+        self.info_sidebar.hide_candidates()
+        self.note_tree_widget.focus()
+
+    def _live_ac_node(self):
+        """The note being autocompleted, followed across undo/redo (which swap
+        in copies carrying the same uid, e.g. after undoing a pick or a delete).
+        None once it is genuinely gone from the tree."""
+        node, nt = self._ac_node, self.note_tree
+        if nt._is_attached(node):
+            return node
+        for n in nt.root.get_node_list(only_visible=False):
+            if n.uid == node.uid:
+                self._ac_node = n
+                return n
+        return None
+
+    def _insert_autocomplete(self, text):
+        """Append `text` as the last child of the autocompleted note (one undo
+        step). Returns False if the note is gone."""
+        node = self._live_ac_node()
+        if node is None:
+            self.notify("The note being autocompleted was removed; discarded")
+            return False
+        cursor = self.note_tree_widget.cursor_node
+        self.note_tree.push_undo(node)
+        node.add_child(self._ac_to_note(text))
+        node.is_collapsed = False
+        self.note_tree.has_unsaved_operations = True
+        self.note_tree_widget.render()
+        self.note_tree_widget._fix_cursor_position(cursor)
+        if not any(n is node for n in self.note_tree.visible_node_list):
+            # You've navigated elsewhere: say where the pick went.
+            self.notify(f"Added under: {node.get_text()[:60]}")
+        return True
+
     # Order matters: more specific prefixes before shorter ones (e.g. "timer cancel" before "timer").
     _COMMAND_REGISTRY = (
         Command(("help",), "_cmd_help"),
@@ -857,6 +1076,8 @@ class ForestApp(App):
         Command(("snr",), "_cmd_snr"),
         Command(("archive",), "_cmd_archive", takes_args=True),
         Command(("reload",), "_cmd_reload"),
+        Command(("autocomplete",), "_cmd_autocomplete"),
+        Command(("perspective",), "_cmd_perspective", takes_args=True),
     )
 
     def _dispatch_command(self, cmd_str):

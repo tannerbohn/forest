@@ -6,5 +6,9 @@
     "auto_save_interval": 5,
     "margin_width": 30,
     "scroll_margin": 5,
-    "external_reload_interval": 2
+    "external_reload_interval": 2,
+    "llm_url": "http://localhost:11434/api/generate",
+    "llm_model": "gemma4-12b-base",
+    "llm_prompt_prefix": "<bos>",
+    "llm_context_chars": 6000
 }

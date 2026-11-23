@@ -97,6 +97,14 @@ Categories of interaction: navigation/zoom (arrows), editing, highlight/done cyc
 ### Sticky notes
 - `:sn` / `:sn*` (local/global) open a board of highlighted notes, optionally filtered by `#HL1`/`#HL2`/`#HL3` or regex; `:snr` reopens the last board.
 
+### Autocomplete (experimental)
+- `:autocomplete` asks a base LLM (any base model; the `llm_*` config keys pick server, model and prompt prefix, and `llm.py` speaks Ollama or OpenAI-style completions depending on `llm_url`) for candidate next lines under the cursor note, streamed into the side panel in full (3 to start; Space asks for one more, retrying duplicates; options past the first 3 use a stepped-up temperature for more unusual results — `temperature_for` in `autocomplete.py`). Enter appends the highlighted option as the note's last child (undoable) and removes it from the list, so several can be picked; the picker closes on Escape or once the list is empty with nothing generating. The prompt is a tab-indented outline (Forest's file shape) ending on an open bullet: the ancestor chain always, then preceding siblings of every node on that chain (and the note's own children), plus their descendants as all-or-nothing child blocks at any depth. Content inside the current context node (the zoomed branch) is added before anything outside it; within each, nearest-first by tree distance, until the `llm_context_chars` budget is used (`autocomplete.py`). Output is sanitized to one plain line: tags, hashtags/`$vars` and the other Forest control characters (`!`, `{}`) are stripped, but `[[A > B]]` links, URLs and file paths are kept (per-word character sets in `sanitize`). Requests run one at a time in a worker thread (the server reuses the cached prompt prefix), with all bookkeeping on the UI thread; the target note is followed across undo by uid, and picks are discarded if it is gone.
+
+### Perspectives (experimental)
+- `:perspective <who> [question]` asks the same local base model as autocomplete for a persona's big-picture reaction to the notes **in view**, optionally to a question. Personas are `perspectives/<name>.txt`: the name, a short description, lines they're known for, and a few worked examples (an unrelated outline plus their reply). The format is documented in `perspectives.py`. `<who>` may be a unique prefix.
+- The prompt is an interview transcript the base model continues: a header framing the sessions as quick big-picture reactions, the persona's description and known lines, the worked examples as earlier exchanges (these set the voice and level of detail), then the visible outline and the speaker's label. The reply is one line. If the view exceeds the `llm_context_chars` budget, it is cut to a window around the cursor row (keeping the cursor's on-screen ancestors). Replies that near-copy one of the persona's own lines are dropped and retried. Results use the autocomplete picker (`ForestApp._open_picker` is shared); Enter adds `Speaker: "…"` as a child of the note.
+- `experiments/perspective_ablation.py` writes many samples per persona under ablations (no profile, swapped profile, unrelated notes, no question) for reading side by side. Rerun it after changing the prompt frame or the personas.
+
 ### Input substitutions
 - `{NOW}` → current timestamp `[YYYY-MM-DD HH:MM]`.
 
@@ -135,6 +143,9 @@ src/
   subtrees.py          - predefined note templates
   themes.py            - color theme definitions
   context_history.py   - ContextHistory: back/forward helper
+  autocomplete.py      - outline prompt building, output sanitizing
+  llm.py               - model-server call (Ollama / OpenAI-style completions)
+  perspectives.py      - persona loading and prompt frame for :perspective
   clipboard.py         - OSC 52 system-clipboard write
   notifications.py     - desktop notification helpers
   forest.tcss, text_overflow.tcss - Textual stylesheets
@@ -146,6 +157,7 @@ src/
     suggesters.py         - MultiPurposeSuggester (command/edit completion)
 
 trees/                 - note files (intro.txt is the example)
+perspectives/          - persona profiles for :perspective (one .txt per person)
 config.json            - user configuration (optional; defaults if missing)
 config.json.example    - template
 ```

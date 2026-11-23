@@ -13,6 +13,16 @@ DEFAULT_CONFIG = {
     "margin_width": 30,
     "scroll_margin": 5,
     "external_reload_interval": 2,
+    # Experimental :autocomplete / :perspective — the (base) model to query.
+    # A URL ending in /api/generate uses Ollama's API; any other is treated as
+    # OpenAI-style /v1/completions (llama.cpp, vLLM, ...). See llm.py.
+    "llm_url": "http://localhost:11434/api/generate",
+    "llm_model": "gemma4-12b-base",
+    # Put before every prompt: Gemma base models need <bos>; use "" for
+    # models or servers that add their own start token.
+    "llm_prompt_prefix": "<bos>",
+    # Soft cap (characters) on surrounding context included in the prompt.
+    "llm_context_chars": 6000,
 }
 
 

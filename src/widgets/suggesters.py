@@ -1,5 +1,6 @@
 from textual.suggester import Suggester
 
+import perspectives
 from subtrees import SUBTREES
 
 
@@ -12,7 +13,8 @@ class MultiPurposeSuggester(Suggester):
             self.placeholder = (
                 "help | run | timer <duration> | insert <name> | "
                 "j+ <text> | collapse | ?/?* <query> | random/random* | sn/sn* [filter] | snr | "
-                "archive set|unset|show|hide | doodle clear | reload"
+                "archive set|unset|show|hide | doodle clear | reload | autocomplete | "
+                "perspective <who> [question]"
             )
         else:
             self.placeholder = ""
@@ -92,6 +94,19 @@ class MultiPurposeSuggester(Suggester):
             ]
             if matching:
                 return "archive " + " | ".join(sorted(matching))
+
+        if "autocomplete".startswith(value_lower):
+            return "autocomplete"
+
+        if "perspective ".startswith(value_lower) or value_lower.startswith("perspective "):
+            # Complete the persona name; once past it (typing the question), stay quiet.
+            partial = value[len("perspective "):]
+            if " " not in partial:
+                matching = [n for n in perspectives.names() if n.startswith(partial.lower())]
+                if len(matching) == 1:
+                    return "perspective " + matching[0]
+                if matching:
+                    return "perspective " + " | ".join(matching)
 
         # Show and filter subtree options when user types "insert"
         if "insert ".startswith(value_lower) or value_lower.startswith("insert"):

@@ -193,6 +193,7 @@ TEXT_COLOR_REGEX_LIST = [
     (r"^ (>.*)", "dim"),
     (r"(\[\[.*?\]\])", "dim"),
     (r"::", "dim"),
+    (r"^ (Option \d+)", "dim"),
     # (r"(\[\[.*?\]\])", "u"),
     # (r"TODO|FIXME", "#ff0000"),  # Color TODO/FIXME red
     # (r"(?i)\b(What|How|Why|If|Could|Is)\b", "bold"),

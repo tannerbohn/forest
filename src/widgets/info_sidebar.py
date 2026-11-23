@@ -41,6 +41,7 @@ class InfoSidebar(OptionList):
     _open = False
     _search_results = []  # list of match nodes when search panel is shown
     _pre_search_mode_index = 0  # panel mode to restore after search exits
+    _candidates = None  # autocomplete option texts while the picker is shown
 
     def on_mount(self):
         self._option_nodes = {}  # option id -> Node (selectable entries only)
@@ -207,7 +208,7 @@ class InfoSidebar(OptionList):
         # Outside search, only show the cursor when the panel has focus — a
         # lingering blurred highlight (e.g. after a rebuild while the cursor is
         # on the tree) is just visual noise.
-        if not self._search_results and not self.has_focus:
+        if not self._search_results and self._candidates is None and not self.has_focus:
             self.highlighted = None
         self.refresh()
 
@@ -223,6 +224,7 @@ class InfoSidebar(OptionList):
         return (
             self._open
             and not self._search_results
+            and self._candidates is None
             and self.mode_options[self.mode_index] == "bookmarks"
         )
 
@@ -372,6 +374,7 @@ class InfoSidebar(OptionList):
         # change the node won't exist in the new options and we fall back to the
         # first entry.
         prev_node = self._current_node()
+        self._candidates = None
         self._search_results = []
         self._search_entry_ids = []
         self._option_nodes = {}
@@ -405,6 +408,7 @@ class InfoSidebar(OptionList):
 
     def show_help(self):
         logging.info("show_help called")
+        self._candidates = None
         self._search_results = []
         self._search_entry_ids = []
         self._option_nodes = {}
@@ -473,6 +477,8 @@ class InfoSidebar(OptionList):
                 line(":archive set/unset", "Mark/unmark cursor as #ARCHIVE"),
                 line(":archive show/hide", "Reveal/hide archived nodes"),
                 line(":reload", "Reload file from disk (merge external edits)"),
+                line(":autocomplete", "LLM-suggest children (space: more)"),
+                line(":perspective <who> [q]", "A persona reacts (space: more)"),
                 line(":help", "Show this help"),
                 self._blank(),
                 line("[b]Other[/b]"),
@@ -489,6 +495,7 @@ class InfoSidebar(OptionList):
             f"show_search_results called with {len(matches)} matches, query={query!r}"
         )
         self._pre_search_mode_index = self.mode_index
+        self._candidates = None
         self._search_results = matches
         self.open_panel()
         self._render_search_rows(query, highlight_match=current_index)
@@ -554,6 +561,52 @@ class InfoSidebar(OptionList):
         self.mode_index = self._pre_search_mode_index
         self.update_data()
 
+    # -------------------------------------------------- autocomplete picker
+
+    def showing_candidates(self) -> bool:
+        return self._candidates is not None
+
+    def show_candidates(self, candidates, status=None, title="Autocomplete"):
+        """Show autocomplete options to pick from, each in full (wrapped, never
+        truncated). Called again as options stream in or get picked; the
+        highlight stays on the same slot. Enter/click picks, Space asks for one
+        more, Escape closes (all routed to the app)."""
+        prev = self._highlighted_candidate()
+        if self._candidates is None:
+            self._pre_search_mode_index = self.mode_index
+        self._candidates = list(candidates)
+        self._option_nodes = {}
+        self._opt_counter = 0
+        self.open_panel()
+        width = self._content_width()
+        marker = Text.from_markup("[dim]›[/dim]")
+        options = [self._header(title), self._blank()]
+        highlight = None
+        for i, text in enumerate(self._candidates):
+            # Keep the highlight on the same slot; after a pick removes an
+            # option, that is the next one (or the new last one).
+            if i == min(prev or 0, len(self._candidates) - 1):
+                highlight = len(options)
+            prompt = self._wrapped(marker, text, width, max_lines=len(text) + 1)
+            options.append(Option(prompt, id=f"cand{i}"))
+            options.append(self._blank())
+        if status:
+            options.append(Option(Text(status, style="dim"), disabled=True))
+        self._render_options(options, highlight=highlight)
+
+    def hide_candidates(self):
+        self.mode_index = self._pre_search_mode_index
+        self.update_data()  # clears _candidates
+
+    def _highlighted_candidate(self):
+        """Index of the highlighted autocomplete option, or None."""
+        if self._candidates is None or self.highlighted is None:
+            return None
+        oid = self.get_option_at_index(self.highlighted).id
+        if oid and oid.startswith("cand"):
+            return int(oid[4:])
+        return None
+
     # ------------------------------------------------------- messages / keys
 
     def _node_for_option(self, option) -> object:
@@ -562,6 +615,11 @@ class InfoSidebar(OptionList):
         return self._option_nodes.get(option.id)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected):
+        if self._candidates is not None:
+            oid = event.option_id or ""
+            if oid.startswith("cand"):
+                self.app.accept_autocomplete(self._candidates[int(oid[4:])])
+            return
         node = self._option_nodes.get(event.option_id)
         if node is None:
             return
@@ -571,6 +629,8 @@ class InfoSidebar(OptionList):
             self.app.jump_to_node(node)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted):
+        if self._candidates is not None:
+            return
         # Search: live-preview the highlighted match + update status bar.
         if self._search_results:
             node = self._option_nodes.get(event.option_id)
@@ -614,6 +674,11 @@ class InfoSidebar(OptionList):
             # on_option_list_option_selected.
             event.stop()
             event.prevent_default()
+            if self._candidates is not None:
+                i = self._highlighted_candidate()
+                if i is not None:
+                    self.app.accept_autocomplete(self._candidates[i])
+                return
             node = self._current_node()
             if node is not None:
                 if self._search_results:
@@ -621,10 +686,17 @@ class InfoSidebar(OptionList):
                 else:
                     self.app.jump_to_node(node)
             return
+        if event.key == "space" and self._candidates is not None:
+            event.stop()
+            event.prevent_default()
+            self.app.autocomplete_more()
+            return
         if event.key == "escape":
             event.stop()
             event.prevent_default()
-            if self._search_results:
+            if self._candidates is not None:
+                self.app.cancel_autocomplete()
+            elif self._search_results:
                 self.app.cancel_search()
             else:
                 self.app.hide_sidebar_focus_tree()

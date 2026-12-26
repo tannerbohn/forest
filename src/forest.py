@@ -92,6 +92,8 @@ class Command:
     names: tuple
     handler_attr: str
     takes_args: bool = False
+    # Shown under the command bar once the typed command matches (optional).
+    hint: str = ""
 
     def match(self, cmd_str: str):
         """Return the matched name (str) if cmd_str matches, else None."""
@@ -902,12 +904,23 @@ class ForestApp(App):
             partial(perspectives.clean, quotes=persona.own_lines()),
             partial(perspectives.to_note, persona.speaker),
             perspectives.COMPLETE_KWARGS,
+            score=partial(perspectives.judge_score, persona, config=self.config),
+            seed=perspectives.seeds(persona) if persona.reply_pattern else None,
+            temperature=persona.temperature,
         )
 
-    def _open_picker(self, node, prompt, title, clean, to_note, complete_kwargs):
+    def _open_picker(
+        self, node, prompt, title, clean, to_note, complete_kwargs, score=None, seed=None,
+        temperature=None,
+    ):
         """Start a picker run: options for `node` are generated from `prompt`,
         reduced to one line by `clean`, shown under `title`, and inserted as a
-        child note via `to_note`. Shared by :autocomplete and :perspective."""
+        child note via `to_note`. With `score(text)` (0..1, or None if
+        unscored), options are kept sorted best first, unscored ones last in
+        arrival order. With `seed` (an iterator of strings), each request's
+        prompt ends with the next one, which also opens its result (e.g. a
+        drawn field). With `temperature`, every option uses it; without, the
+        autocomplete schedule (later options warm up). Shared by :autocomplete and :perspective."""
         # A new run supersedes any previous one (its late results are ignored).
         self._ac_session += 1
         self._ac_node = node
@@ -916,9 +929,13 @@ class ForestApp(App):
         self._ac_clean = clean
         self._ac_to_note = to_note
         self._ac_complete_kwargs = complete_kwargs
+        self._ac_score = score
+        self._ac_seed = seed
+        self._ac_temperature = temperature
         tail = "\n".join(prompt.split("\n")[-5:])
         logging.info(f"PICKER ({title}) prompt: {len(prompt)} chars, ending:\n{tail}")
-        self._ac_options = []  # options still on offer
+        self._ac_options = []  # options still on offer, best score first
+        self._ac_scores = {}  # option text -> score (None if unscored)
         self._ac_seen = set()  # casefolded texts ever offered (incl. inserted)
         self._ac_inserted = 0
         self._ac_wanted = self._AUTOCOMPLETE_INITIAL  # options asked for so far
@@ -949,26 +966,37 @@ class ForestApp(App):
         temperature = self._autocomplete_temperature()
         config = self.config
         kwargs = self._ac_complete_kwargs
+        clean, score_fn = self._ac_clean, self._ac_score
+        prefix = next(self._ac_seed) if self._ac_seed is not None else ""
 
         def work():
+            # Cleaning is pure and scoring blocks, so both run here.
+            raw = text = score = error = None
             try:
-                raw = llm.complete(prompt, config, temperature, **kwargs)
-                error = None
+                raw = prefix + llm.complete(prompt + prefix, config, temperature, **kwargs)
+                text = clean(raw)
+                if text and score_fn is not None:
+                    try:
+                        score = score_fn(text)
+                    except Exception as e:  # e.g. no logprobs: keep it unscored
+                        logging.warning(f"PICKER scoring failed: {e}")
             except Exception as e:
-                raw, error = None, e
+                error = e
             try:
-                self.call_from_thread(self._autocomplete_result, session, raw, error)
+                self.call_from_thread(self._autocomplete_result, session, raw, text, score, error)
             except RuntimeError:
                 pass  # app has exited
 
         self.run_worker(work, thread=True, group="autocomplete")
 
     def _autocomplete_temperature(self):
-        # Keyed on the option being generated: past the first few, each new
-        # option runs a little hotter.
+        # A fixed temperature (perspectives), else keyed on the option being
+        # generated: past the first few, each new option runs a little hotter.
+        if self._ac_temperature is not None:
+            return self._ac_temperature
         return autocomplete.temperature_for(self._ac_resolved, self._AUTOCOMPLETE_INITIAL)
 
-    def _autocomplete_result(self, session, raw, error):
+    def _autocomplete_result(self, session, raw, text, score, error):
         if session != self._ac_session:
             return
         self._ac_in_flight = False
@@ -981,11 +1009,11 @@ class ForestApp(App):
             self.notify(f"{self._ac_title} failed: {error}", severity="error")
             self._ac_wanted = self._ac_resolved  # stop; Space retries
         else:
-            logging.info(f"PICKER ({self._ac_title}) raw response: {raw!r}")
-            text = self._ac_clean(raw)
+            scored = f" score={score:.3f}" if score is not None else ""
+            logging.info(f"PICKER ({self._ac_title}) raw response: {raw!r}{scored}")
             if text and text.casefold() not in self._ac_seen:
                 self._ac_seen.add(text.casefold())
-                self._ac_options.append(text)
+                self._ac_add_option(text, score)
                 self._ac_resolved += 1
                 self._ac_misses = 0
             else:
@@ -1000,6 +1028,19 @@ class ForestApp(App):
             self.cancel_autocomplete()
             return
         self._autocomplete_refresh()
+
+    def _ac_add_option(self, text, score):
+        """Insert `text` before the first option scoring lower (or unscored),
+        so the list stays best first and ties keep arrival order."""
+        self._ac_scores[text] = score
+        at = len(self._ac_options)
+        if score is not None:
+            at = next(
+                (i for i, o in enumerate(self._ac_options)
+                 if self._ac_scores[o] is None or self._ac_scores[o] < score),
+                at,
+            )
+        self._ac_options.insert(at, text)
 
     def _autocomplete_refresh(self):
         temp = self._autocomplete_temperature()
@@ -1077,7 +1118,10 @@ class ForestApp(App):
         Command(("archive",), "_cmd_archive", takes_args=True),
         Command(("reload",), "_cmd_reload"),
         Command(("autocomplete",), "_cmd_autocomplete"),
-        Command(("perspective",), "_cmd_perspective", takes_args=True),
+        Command(
+            ("perspective",), "_cmd_perspective", takes_args=True,
+            hint="Point to a specific note by focusing on it with H and keeping the cursor there.",
+        ),
     )
 
     def _dispatch_command(self, cmd_str):
@@ -1092,6 +1136,16 @@ class ForestApp(App):
                 args_str = cmd_str[len(name) :].lstrip()
                 getattr(self, cmd.handler_attr)(cmd_str, args_str)
                 return
+
+    def on_input_changed(self, event):
+        """In command mode, show the typed command's hint (if it has one) in
+        the info line under the bar, in place of the usual branch info."""
+        if (event.input is not self.input_widget or self._node_being_edited
+                or not self.input_widget.display or self._search.active):
+            return
+        cmd_str = event.value.strip()
+        hint = next((c.hint for c in self._COMMAND_REGISTRY if c.match(cmd_str) and c.hint), "")
+        self.command_info_panel.display = self.command_info_panel.refresh_content(hint)
 
     def on_input_submitted(self, event):
         logging.info(f"INPUT SUBMITTED: {event}")

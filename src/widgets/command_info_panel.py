@@ -9,7 +9,9 @@ class CommandInfoPanel(Static):
     command mode. Reports the tree's last local edit (date + relative age) and
     the number of archived branches in the current context. Expiring notes now
     live in the InfoSidebar's journal view. Content is rebuilt each time command
-    mode is entered (it is short-lived, so no interval refresh is needed)."""
+    mode is entered (it is short-lived, so no interval refresh is needed).
+    Once the typed command has a hint (Command.hint), the hint is shown in
+    place of the usual parts."""
 
     DEFAULT_CSS = """
     CommandInfoPanel {
@@ -75,9 +77,13 @@ class CommandInfoPanel(Static):
         n = len(roots)
         return Text(f"{n} archived branch{'es' if n != 1 else ''}")
 
-    def refresh_content(self) -> bool:
-        """Rebuild the line from the current tree state. Returns True if there is
-        anything to show (the caller only un-hides the panel when so)."""
+    def refresh_content(self, hint: str = "") -> bool:
+        """Rebuild the line from the current tree state, or show `hint`. Returns
+        True if there is anything to show (the caller only un-hides the panel
+        when so)."""
+        if hint:
+            self.update(Text(hint, no_wrap=True, overflow="ellipsis"))
+            return True
         parts = [
             p
             for p in (

@@ -441,7 +441,9 @@ class InfoSidebar(OptionList):
                 line("←/→", "Zoom out/in"),
                 line("space", "Toggle collapse"),
                 line("0-9", "Jump to bookmarked copy"),
-                line("S-0..9", "Assign bookmark # to copied note"),
+                line("S-0..9", "Assign/release bookmark # on note"),
+                line("alt+←/→", "Back/forward through visited branches"),
+                line("?", "Next open question"),
                 self._blank(),
                 line("[b]Editing[/b]"),
                 line("bksp", "Edit note"),
@@ -458,6 +460,7 @@ class InfoSidebar(OptionList):
                 line("l", "Paste [[path]] link to last-focused note"),
                 line("y", "Yank note text to system clipboard"),
                 line("Y", "Yank note + subtree to system clipboard"),
+                line("r", "Renew expired note"),
                 line("z/Z", "Undo/redo"),
                 self._blank(),
                 line("[b]Commands[/b]"),
@@ -476,6 +479,9 @@ class InfoSidebar(OptionList):
                 line(":run [<idx>]", "Run ! cmd or follow [[PATH]]"),
                 line(":archive set/unset", "Mark/unmark cursor as #ARCHIVE"),
                 line(":archive show/hide", "Reveal/hide archived nodes"),
+                line(":timer <duration>", "Start a timer"),
+                line(":timer cancel", "Cancel the timer"),
+                line(":doodle clear", "Clear doodle for context"),
                 line(":reload", "Reload file from disk (merge external edits)"),
                 line(":autocomplete", "LLM-suggest children (space: more)"),
                 line(":perspective <who> [q]", "A persona reacts (space: more)"),
@@ -569,9 +575,12 @@ class InfoSidebar(OptionList):
     def show_candidates(self, candidates, status=None, title="Autocomplete"):
         """Show autocomplete options to pick from, each in full (wrapped, never
         truncated). Called again as options stream in or get picked; the
-        highlight stays on the same slot. Enter/click picks, Space asks for one
-        more, Escape closes (all routed to the app)."""
+        highlight stays on the same option while it is listed (options may be
+        inserted above it), else on the same slot. Enter/click picks, Space
+        asks for one more, Escape closes (all routed to the app)."""
         prev = self._highlighted_candidate()
+        if prev is not None and self._candidates[prev] in candidates:
+            prev = list(candidates).index(self._candidates[prev])
         if self._candidates is None:
             self._pre_search_mode_index = self.mode_index
         self._candidates = list(candidates)
@@ -583,8 +592,8 @@ class InfoSidebar(OptionList):
         options = [self._header(title), self._blank()]
         highlight = None
         for i, text in enumerate(self._candidates):
-            # Keep the highlight on the same slot; after a pick removes an
-            # option, that is the next one (or the new last one).
+            # After a pick removes the highlighted option, the same slot is
+            # the next one (or the new last one).
             if i == min(prev or 0, len(self._candidates) - 1):
                 highlight = len(options)
             prompt = self._wrapped(marker, text, width, max_lines=len(text) + 1)

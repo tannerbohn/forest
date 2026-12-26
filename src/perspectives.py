@@ -1,15 +1,21 @@
 """Experimental: a persona's big-picture reaction to the notes in view.
 
-Personas are plain-text files in `perspectives/` at the project root:
+Personas are JSON files in `perspectives/` at the project root:
 
-    Steve Jobs                          <- first line: the speaker's name
-    Co-founder of Apple. Thinks ...     <- free text: who they are
-    "Real artists ship."                <- a line that is only a quoted
-                                           string: something they're known for
-    - Café opening plan                 <- worked examples: an outline
-    \t- Menu: 40 drinks ...                (lines starting with "-"),
-    Asked: Is this realistic?              an optional question,
-    Reply: Forty drinks is a menu ...      and their reply, which ends it
+    {
+      "speaker": "Steve Jobs",              the speaker's name
+      "about": "Co-founder of Apple. ...",  who they are
+      "quotes": ["Real artists ship."],     lines they're known for
+      "replies": {"cafe": "Forty drinks is a menu ...", ...},
+      "temperature": 1.0,                   for every reply
+      "reply_pattern": "",                  optional, see below
+      "reply_seeds": {},
+      "judge": {...}                        optional, see below
+    }
+
+`replies` are the persona's reactions to the shared worked examples
+(EXAMPLE_NOTES: an outline and an optional question each), in the order given.
+All personas react to the same notes, so their voices can be compared.
 
 The prompt is an interview transcript, a genre with a strong voice that a base
 model readily continues: a header saying these sessions are quick big-picture
@@ -18,11 +24,49 @@ as earlier exchanges, then the notes currently in view and the speaker's label
 for the reply. The examples (reactions to unrelated notes, so their content
 doesn't leak) teach the voice and the level of detail far better than any
 instruction. The reply ends at the end of its line.
+
+A `reply_pattern` opens every reply, with each `<name>` in it filled by a
+value drawn at random from `reply_seeds[name]` (`seeds`), for example:
+
+    "reply_pattern": "As a <age> <gender> from <country>,",
+    "reply_seeds": {"age": ["teenage", ...], "gender": [...], "country": [...]}
+
+Each list is gone through in a shuffled order, without repeats until it is used
+up. A base model asked to pick a distant domain (or viewpoint) picks the most
+typical one; given it, the model only has to make the connection, which it does
+well. Variation comes from outside, selection from the judge and picker. An
+empty pattern ("") leaves the reply to the model.
+
+Replies are ranked by the same model acting as a judge (`judge_score`): a
+short separate prompt asks a Yes/No question about the reply, and the score is
+P(Yes) / (P(Yes) + P(No)) of the first answer token. The picker lists replies
+best score first (all are kept). By default the question is "Would <speaker>
+actually say this?", with few-shot examples about people who are not personas;
+the judge sees only the speaker's name, not the profile, so it rewards what the
+model knows of the person rather than resemblance to the profile's own lines.
+A persona's `judge` replaces both:
+
+    "judge": {
+      "question": "Is this factually correct?",   may use {speaker}
+      "examples": [{"said": "...", "verdict": true}, ...],
+      "judge_first_sentence_only": false
+    }
+
+An example is said by the persona's own speaker unless it gives its own
+"speaker" (and optionally "about"), as the default in-character ones do. Give
+some of each verdict; with no examples the judge asks zero-shot. With
+`judge_first_sentence_only`, the judge sees only the first sentence of the reply
+and of each example: asking it to look at one sentence doesn't work, but
+hiding the rest does (a reply's advice otherwise drowns out a fact check).
 """
 
+import json
 import os
 import re
 from typing import NamedTuple
+
+import math
+import random
 
 import autocomplete
 import llm
@@ -38,7 +82,6 @@ COMPLETE_KWARGS = {"stop": ["\n"], "max_tokens": 60}
 # example replies) is the model parroting it; it is dropped (and so retried).
 PARROT_SIMILARITY = 0.75
 _STRAIGHTEN = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
-_QUOTE_LINE_RE = re.compile(r'^\s*"(.+)"\s*$')
 
 ASKER = "INTERVIEWER"
 
@@ -49,11 +92,28 @@ class Example(NamedTuple):
     reply: str
 
 
+class JudgeExample(NamedTuple):
+    said: str
+    verdict: bool
+    speaker: str | None = None  # None: the persona's own speaker (and about)
+    about: str = ""
+
+
+class Judge(NamedTuple):
+    question: str  # Yes/No question about a reply; may use {speaker}
+    examples: tuple = ()  # JudgeExamples
+    first_sentence_only: bool = False  # judge only each text's first sentence
+
+
 class Persona(NamedTuple):
     speaker: str
     about: str = ""
     quotes: tuple = ()
     examples: tuple = ()
+    temperature: float = autocomplete.BASE_TEMPERATURE
+    reply_pattern: str = ""  # opens every reply; <name> slots filled from reply_seeds
+    reply_seeds: dict = {}  # name -> tuple of values (never mutated)
+    judge: Judge | None = None  # None: the default in-character judge
 
     def own_lines(self):
         """Everything the profile puts in the speaker's mouth (parrot check)."""
@@ -66,7 +126,7 @@ def names():
         files = os.listdir(DIR)
     except OSError:
         return []
-    return sorted(f[:-4] for f in files if f.endswith(".txt"))
+    return sorted(f[:-5] for f in files if f.endswith(".json"))
 
 
 def resolve(token):
@@ -80,28 +140,111 @@ def resolve(token):
     return matches[0] if len(matches) == 1 else None
 
 
+# The worked examples every persona replies to (`replies` in its file):
+# key -> (outline, question asked or None).
+EXAMPLE_NOTES = {
+    "cafe": (
+        "- Café opening plan\n"
+        "\t- Menu: 40 drinks, 15 pastries, brunch on weekends\n"
+        "\t- Loyalty app with points and badges\n"
+        "\t- Live music on Fridays\n"
+        "\t- Name ideas: Bean There, The Daily Grind",
+        None,
+    ),
+    "piano": (
+        "- Learn piano this year\n"
+        "\t- Buy a digital piano\n"
+        "\t- Practice 2 hours every day\n"
+        "\t- Learn music theory first, then songs\n"
+        "\t- Goal: play a Chopin nocturne by December",
+        "Is this realistic?",
+    ),
+    "garden": (
+        "- Neighborhood garden\n"
+        "\t- Committee of 8 to decide the layout\n"
+        "\t- Grant application for $20k\n"
+        "\t- Plots assigned by lottery\n"
+        "\t- Rules document (12 pages so far)",
+        None,
+    ),
+    "job": (
+        "- Job offer in another city\n"
+        "\t- 30% raise, bigger title\n"
+        "\t- Would leave friends and climbing gym\n"
+        "\t- Partner could work remotely, maybe\n"
+        "\t- Have to decide by Friday",
+        "Should I take it?",
+    ),
+}
+
+
 def load(stem):
-    """The Persona in perspectives/<stem>.txt (format in the module docstring)."""
-    with open(os.path.join(DIR, stem + ".txt")) as f:
-        text = f.read().translate(_STRAIGHTEN).strip()
-    speaker, _, body = text.partition("\n")
-    about, quotes, examples = [], [], []
-    notes, question = [], None
-    for line in body.splitlines():
-        stripped = line.strip()
-        m = _QUOTE_LINE_RE.match(line)
-        if stripped.startswith("- "):
-            notes.append(line.rstrip())
-        elif stripped.startswith("Asked:"):
-            question = stripped[len("Asked:"):].strip() or None
-        elif stripped.startswith("Reply:"):
-            examples.append(Example("\n".join(notes), question, stripped[len("Reply:"):].strip()))
-            notes, question = [], None
-        elif m:
-            quotes.append(m.group(1).strip())
-        else:
-            about.append(line)
-    return Persona(speaker.strip(), "\n".join(about).strip(), tuple(quotes), tuple(examples))
+    """The Persona in perspectives/<stem>.json (format in the module docstring)."""
+    with open(os.path.join(DIR, stem + ".json")) as f:
+        d = json.load(f)
+
+    def text(x):
+        return x.translate(_STRAIGHTEN).strip()
+
+    examples = []
+    for key, reply in d.get("replies", {}).items():
+        if key not in EXAMPLE_NOTES:
+            raise ValueError(f"{stem}: unknown reply {key!r} (have {', '.join(EXAMPLE_NOTES)})")
+        notes, question = EXAMPLE_NOTES[key]
+        examples.append(Example(notes, question, text(reply)))
+    pattern = d.get("reply_pattern", "").translate(_STRAIGHTEN).strip()
+    reply_seeds = {k: tuple(text(v) for v in vs) for k, vs in d.get("reply_seeds", {}).items()}
+    for name in _SLOT_RE.findall(pattern):
+        if not reply_seeds.get(name):
+            raise ValueError(f"{stem}: reply_pattern uses <{name}> but reply_seeds has no {name!r} values")
+    judge = None
+    if "judge" in d:
+        j = d["judge"]
+        judge = Judge(
+            text(j["question"]),
+            tuple(
+                JudgeExample(
+                    text(e["said"]),
+                    bool(e["verdict"]),
+                    text(e["speaker"]) if e.get("speaker") else None,
+                    text(e.get("about", "")),
+                )
+                for e in j.get("examples", ())
+            ),
+            bool(j.get("judge_first_sentence_only", False)),
+        )
+    return Persona(
+        text(d["speaker"]),
+        text(d.get("about", "")),
+        tuple(text(q) for q in d.get("quotes", ())),
+        tuple(examples),
+        float(d.get("temperature", autocomplete.BASE_TEMPERATURE)),
+        pattern,
+        reply_seeds,
+        judge,
+    )
+
+
+_SLOT_RE = re.compile(r"<(\w+)>")
+
+
+def seeds(persona, rng=random):
+    """Reply prefixes, one per request: the persona's reply_pattern with each
+    <name> filled from reply_seeds[name]. Each list is drawn from a shuffled
+    copy, reshuffled when used up (so no repeats until then). The prompt ends
+    on the bare label, so the prefix brings its space. With no pattern, ""
+    forever."""
+    queues = {}  # name -> values still to draw this round
+
+    def draw(m):
+        name = m.group(1)
+        if not queues.get(name):
+            queues[name] = list(persona.reply_seeds[name])
+            rng.shuffle(queues[name])
+        return queues[name].pop(0)
+
+    while True:
+        yield " " + _SLOT_RE.sub(draw, persona.reply_pattern) if persona.reply_pattern else ""
 
 
 def _flat(s):
@@ -176,9 +319,19 @@ def _ask(notes, question=None, pointed=None):
     return turn + ("\n" + " ".join(tail) + "\n" if tail else "")
 
 
+def pointed_text(nodes, cursor):
+    """The note the asker points at: the cursor note, only if it carries the
+    focus highlight (#HLF, set with H) and isn't the context node. Otherwise
+    None, and the reaction is to the whole view."""
+    if cursor is nodes[0] or not cursor.is_focus():
+        return None
+    return " ".join(w for w in cursor.get_text().split() if w not in cursor.HIGHLIGHT_HASHTAGS)
+
+
 def build_prompt(nodes, cursor, persona, question=None, budget=6000):
     """The transcript a base model continues with `persona`'s reaction to the
-    notes in view (`nodes`, see view_outline), optionally to `question`."""
+    notes in view (`nodes`, see view_outline), optionally to `question`,
+    pointing at the cursor note if it is focused (see pointed_text)."""
     who, label = persona.speaker, persona.speaker.upper()
     parts = [
         f"CONVERSATIONS WITH {label}\n"
@@ -192,12 +345,20 @@ def build_prompt(nodes, cursor, persona, question=None, budget=6000):
     parts.append("\n---\n\n")
     for e in persona.examples:
         parts.append(_ask(e.notes, e.question) + f"\n{label}: {e.reply}\n\n")
-    pointed = cursor.get_text() if cursor is not nodes[0] else None
-    parts.append(_ask(view_outline(nodes, cursor, budget), question, pointed))
+    parts.append(_ask(view_outline(nodes, cursor, budget), question, pointed_text(nodes, cursor)))
     # End on the bare label: a trailing space splits the " word" token (see
     # autocomplete.build_prompt); the space comes back with the reply.
     parts.append(f"\n{label}:")
     return "".join(parts)
+
+
+_SENTENCE_END_RE = re.compile(r"[.?!](?= )")
+
+
+def first_sentence(text):
+    """`text` up to its first sentence end (followed by a space), or all of it."""
+    m = _SENTENCE_END_RE.search(text)
+    return text[: m.end()] if m else text
 
 
 def _quotes_paired(text):
@@ -223,7 +384,7 @@ def clean(raw, quotes=()):
         text = text.replace('"', "")  # e.g. a quote of the notes cut in half
     if text and text[-1] not in ".?!":
         # Ran out of tokens mid-sentence: keep the complete sentences, if any.
-        ends = [m.end() for m in re.finditer(r"[.?!](?= )", text)]
+        ends = [m.end() for m in _SENTENCE_END_RE.finditer(text)]
         if ends:
             text = text[: ends[-1]]
     text = text[:1].upper() + text[1:]
@@ -231,6 +392,79 @@ def clean(raw, quotes=()):
         if trigram_similarity(text, q) >= PARROT_SIMILARITY:
             return ""
     return text
+
+
+# Default judge question and examples: (speaker, about, said, verdict). Not personas, so no
+# persona's lines leak in; each speaker has an ordinary in-voice remark (so
+# the judge doesn't reward only quotable, famous-sounding lines) and an
+# out-of-character one (assistant-speak, or someone else's voice).
+JUDGE_EXAMPLES = [
+    ("Julia Child", "American chef and TV cook, warm and unfussy.",
+     "Oh, don't fuss so much over the menu. Roast one good chicken and everyone will be happy.", True),
+    ("Julia Child", "American chef and TV cook, warm and unfussy.",
+     "To optimize your kitchen workflow, consider implementing a weekly meal-planning "
+     "spreadsheet with clear milestones.", False),
+    ("Mark Twain", "American humorist and novelist, dry and skeptical.",
+     "Totally awesome plan, let's crush those goals and level up!", False),
+    ("Mark Twain", "American humorist and novelist, dry and skeptical.",
+     "It's a fine plan, and I expect it'll hold up right until Tuesday.", True),
+    ("A grumpy old plumber", "Forty years fixing pipes; practical and short-tempered.",
+     "Pipes don't care about your timeline. Buy the good fittings and do it once.", True),
+    ("A grumpy old plumber", "Forty years fixing pipes; practical and short-tempered.",
+     "What a beautiful journey of self-discovery this will be for you!", False),
+]
+JUDGE_QUESTION = "Would {speaker} actually say this?"
+JUDGE_TOP_K = 20
+# Below this P(Yes)+P(No), the judge didn't answer Yes/No: unscored.
+JUDGE_MIN_COVERAGE = 0.5
+
+
+def _judge_entry(speaker, about, said, question):
+    head = f"Speaker: {speaker}\n" + (f"About: {_flat(about)}\n" if about else "")
+    ask = question.format(speaker=speaker)
+    return head + f"Said: {_flat(said)}\n{ask} Answer Yes or No.\nVerdict:"
+
+
+def score_prompt(persona, text, about=False):
+    """The judge prompt for `text` as said by `persona` (with the profile's
+    description if `about`): the persona's own judge if it has one, else the
+    default in-character one."""
+    cut = first_sentence if persona.judge and persona.judge.first_sentence_only else (lambda t: t)
+    if persona.judge:
+        question = persona.judge.question
+        shots = [
+            (e.speaker, e.about, e.said, e.verdict) if e.speaker
+            else (persona.speaker, persona.about, e.said, e.verdict)
+            for e in persona.judge.examples
+        ]
+    else:
+        question, shots = JUDGE_QUESTION, JUDGE_EXAMPLES
+    prefix = "".join(
+        _judge_entry(who, desc if about else "", cut(said), question) + (" Yes" if yes else " No") + "\n\n"
+        for who, desc, said, yes in shots
+    )
+    return prefix + _judge_entry(persona.speaker, persona.about if about else "", cut(text), question)
+
+
+def judge(persona, text, config, about=False):
+    """(score, coverage): score = P(Yes) / (P(Yes) + P(No)) for the judge's
+    question about `text` said by `persona`, coverage = P(Yes) + P(No)."""
+    top = llm.next_token_logprobs(score_prompt(persona, text, about), config, JUDGE_TOP_K)
+    py = pn = 0.0
+    for token, logprob in top.items():
+        word = token.strip().lower()
+        if word == "yes":
+            py += math.exp(logprob)
+        elif word == "no":
+            pn += math.exp(logprob)
+    cov = py + pn
+    return (py / cov if cov > 0 else float("nan")), cov
+
+
+def judge_score(persona, text, config):
+    """The judge's score for `text` (0..1), or None if it gave no Yes/No."""
+    score, cov = judge(persona, text, config)
+    return score if cov >= JUDGE_MIN_COVERAGE else None
 
 
 def to_note(speaker, text):
@@ -276,7 +510,9 @@ if __name__ == "__main__":
     persona = load(stem)
     prompt = build_prompt(view_of(node.parent), node, persona, question, int(cfg.llm_context_chars))
     print(prompt + "▮\n")
+    seed = seeds(persona)
     for i in range(3):
-        raw = llm.complete(prompt, cfg, 1.0, **COMPLETE_KWARGS)
+        prefix = next(seed)
+        raw = prefix + llm.complete(prompt + prefix, cfg, persona.temperature, **COMPLETE_KWARGS)
         text = clean(raw, persona.own_lines())
         print(f"[{i}] raw={raw!r}\n    -> {to_note(persona.speaker, text) if text else '(dropped)'}")

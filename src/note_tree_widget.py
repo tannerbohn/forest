@@ -8,7 +8,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
-from textual.color import Gradient
+from textual.color import Color, Gradient
 from textual.geometry import Size
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
@@ -29,6 +29,19 @@ logging = None
 GUIDE_DEPTH = 4
 # Cells reserved on the left of the text: age column (4) + arrow + space (2).
 _TEXT_LEFT_PAD = 4 + 2
+# Spare cell right of the text, so the inline editor's cursor fits after a full
+# line and opening the editor doesn't re-wrap the note.
+_TEXT_RIGHT_PAD = 1
+# Below this width the inline editor extends left over the indentation.
+_MIN_EDITOR_WIDTH = 20
+# How far the edited note's background shifts toward the focus color ($HLF).
+_EDIT_TINT = 0.14
+
+
+def _text_width(tree_width: int, depth: int) -> int:
+    """Cells available for the text of a note at `depth`."""
+    pad = _TEXT_LEFT_PAD + _TEXT_RIGHT_PAD
+    return max(1, tree_width - (GUIDE_DEPTH * depth + pad))
 
 
 def _truncate_link_segment(text: str, max_chars: int = 30, max_words: int = 5) -> str:
@@ -105,6 +118,9 @@ class NoteTreeWidget(ScrollView):
         self.rows: list[VisualRow] = []
         self.node_first_row: dict[int, int] = {}  # id(node) -> first row index
         self.cursor_row = 0
+        # Node open in the inline editor, or None. Its rows are blank and as
+        # tall as the editor, which floats over them (see place_editor).
+        self.editing_node = None
 
         # Browser-style back/forward history of context changes (in-memory only).
         self.context_history = ContextHistory()
@@ -211,7 +227,12 @@ class NoteTreeWidget(ScrollView):
                     self.rows.append(VisualRow(node, 0, 0, 1, "", is_spacer=True))
                 seen_top_level = True
 
-            available = max(1, width - (GUIDE_DEPTH * depth + _TEXT_LEFT_PAD))
+            if node is self.editing_node:
+                self.node_first_row[id(node)] = len(self.rows)
+                self.rows.extend(self._editor_rows(node, depth))
+                continue
+
+            available = _text_width(width, depth)
             text = node.get_text()
             cached = old_wrap_cache.get(id(node))
             if cached is not None and cached[0] == text and cached[1] == available:
@@ -252,7 +273,81 @@ class NoteTreeWidget(ScrollView):
             doodle.set_context(self.note_tree.context_node)
         self.app.status_bar.needs_saving = self.note_tree.has_unsaved_operations
 
+        self.place_editor()
         self.refresh()
+
+    # ---------------------------------------------------------- inline editor
+
+    def _editor_geometry(self, depth: int) -> tuple[int, int, int]:
+        """(x, width, height) of the inline editor for a note at `depth`, with
+        x relative to this widget."""
+        tree_width = self.size.width or self.app.size.width
+        x = GUIDE_DEPTH * depth + _TEXT_LEFT_PAD
+        width = tree_width - x
+        if width < _MIN_EDITOR_WIDTH:
+            width = max(1, min(_MIN_EDITOR_WIDTH, tree_width - _TEXT_LEFT_PAD))
+            x = max(0, tree_width - width)
+        height = self.app.note_editor.height_for(width)
+        return x, width, max(1, min(height, self.size.height or height))
+
+    def _edit_background(self) -> Color:
+        """Background marking the note being edited, shared by its rows and the
+        editor over them. Derived from the theme, so every theme gets one."""
+        _, surface = self.background_colors
+        focus = self.app.get_theme_variable_defaults().get("HLF")
+        return surface.blend(Color.parse(focus), _EDIT_TINT) if focus else surface
+
+    def _editor_rows(self, node, depth: int) -> list[VisualRow]:
+        height = self._editor_geometry(depth)[2]
+        return [VisualRow(node, depth, i, height, "") for i in range(height)]
+
+    def place_editor(self) -> None:
+        """Put the inline editor over the edited note's rows, in their color. The
+        only place that sets its geometry; runs after anything that moves those rows."""
+        if self.editing_node is None:
+            return
+        index = self.node_first_row.get(id(self.editing_node))
+        if index is None:
+            return
+        row = self.rows[index]
+        x, width, _ = self._editor_geometry(row.depth)
+        height = row.seg_count
+        # Until a pending scroll lands the rows may be partly out of view; keep
+        # the editor inside the tree meanwhile.
+        y = index - int(self.scroll_offset.y)
+        y = max(0, min(y, self.size.height - height))
+        styles = self.app.note_editor.styles
+        styles.background = self._edit_background()
+        styles.width = width
+        styles.height = height
+        styles.offset = (self.region.x + x, self.region.y + y)
+
+    def editor_text_changed(self) -> None:
+        """Grow or shrink the edited note's rows to fit the text, touching only
+        those rows so typing stays cheap in large trees."""
+        if self.editing_node is None:
+            return
+        index = self.node_first_row.get(id(self.editing_node))
+        if index is None:
+            return
+        row = self.rows[index]
+        new_rows = self._editor_rows(self.editing_node, row.depth)
+        delta = len(new_rows) - row.seg_count
+        if delta == 0:
+            return
+        self.rows[index : index + row.seg_count] = new_rows
+        for key, first in self.node_first_row.items():
+            if first > index:
+                self.node_first_row[key] = first + delta
+        self.virtual_size = Size(self.size.width, len(self.rows))
+        self._line_cache.clear()
+        self._scroll_cursor_into_margin()
+        self.place_editor()
+        self.refresh()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        self.place_editor()
 
     def _restyle_node(self, node) -> bool:
         """Repaint after a styling-only change (highlight / done / copy /
@@ -270,7 +365,7 @@ class NoteTreeWidget(ScrollView):
             return False
         row0 = self.rows[idx]
         width = self.size.width or self.app.size.width
-        available = max(1, width - (GUIDE_DEPTH * row0.depth + _TEXT_LEFT_PAD))
+        available = _text_width(width, row0.depth)
         text = node.get_text()
         parts = textwrap.wrap(text, width=available) or [""]
         if len(parts) != row0.seg_count:
@@ -295,6 +390,9 @@ class NoteTreeWidget(ScrollView):
         lives here alone: it captures the cursor being left (so back restores it)
         before the move, and records the arrival after.
         """
+        # Navigating away (e.g. clicking a sidebar entry) keeps an open edit.
+        if self.editing_node is not None:
+            self.app.commit_edit()
         if record:
             self.context_history.mark_leaving(
                 self.note_tree.context_node, self.cursor_node
@@ -357,7 +455,11 @@ class NoteTreeWidget(ScrollView):
                 arrow_char = "❯"
             else:
                 arrow_char = "›"
-            tag = tvars.get("cursor-arrow" if is_cursor else "default-arrow") or "white"
+            if node is self.editing_node:
+                arrow_var = "HLF"
+            else:
+                arrow_var = "cursor-arrow" if is_cursor else "default-arrow"
+            tag = tvars.get(arrow_var) or "white"
             if node.is_collapsed:
                 arrow_str = f"[bold {tag}]{arrow_char}[/bold {tag}]"
             else:
@@ -443,7 +545,7 @@ class NoteTreeWidget(ScrollView):
         bar = Segment("▎", age_style)
 
         glyph, glyph_style = "   ", age_style
-        if row.text.strip():
+        if row.text.strip() or (node is self.editing_node and not row.is_spacer):
             if self.note_tree.determine_if_bookmarked(node):
                 glyph = "💠 "
             elif node in self.note_tree.copied_nodes:
@@ -477,6 +579,8 @@ class NoteTreeWidget(ScrollView):
         # pad) match the surface; the age column and colored text keep their own
         # colors because apply_style layers the base *underneath* segment styles.
         base = self.rich_style
+        if row.node is self.editing_node and not row.is_spacer:
+            base += Style(bgcolor=self._edit_background().rich_color)
         segments = self._gutter_segments(row) + list(line_text.render(self.app.console))
         strip = Strip(segments).apply_style(base)
         return strip.adjust_cell_length(max(self.virtual_size.width, width), base)
@@ -613,7 +717,7 @@ class NoteTreeWidget(ScrollView):
         self.render()
         if _node:
             self._fix_cursor_position(_node)
-            self.app.action_edit_note()
+            self.app.action_edit_note(select_all=True)
 
     def action_move_node(self, direction: str):
         node = self.cursor_node
@@ -764,6 +868,8 @@ class NoteTreeWidget(ScrollView):
             self._initial_render_done = True
             if self.rows:
                 self.move_cursor_to_line(0)
+        elif self.editing_node is not None:
+            self._fix_cursor_position(self.editing_node)
 
     def action_zoom_in(self):
         node = self.cursor_node
@@ -820,12 +926,14 @@ class NoteTreeWidget(ScrollView):
     def on_mouse_scroll_down(self, event):
         event.prevent_default()
         event.stop()
-        self.action_cursor_down()
+        if self.editing_node is None:
+            self.action_cursor_down()
 
     def on_mouse_scroll_up(self, event):
         event.prevent_default()
         event.stop()
-        self.action_cursor_up()
+        if self.editing_node is None:
+            self.action_cursor_up()
 
     def action_cursor_down(self):
         n = len(self.rows)
@@ -992,11 +1100,15 @@ class NoteTreeWidget(ScrollView):
         height = self.size.height
         if height <= 0 or line < 0:
             return
+        # While editing, keep the whole editor in view, not just its first row.
+        is_editing = self.editing_node is not None and self.cursor_node is self.editing_node
+        block = self.rows[line].seg_count if is_editing else 1
+        last = line + block - 1
         margin = self.app.config.scroll_margin
-        margin = min(margin, max(0, (height - 1) // 2))
+        margin = min(margin, max(0, (height - block) // 2))
         top = int(self.scroll_offset.y)
         bottom = top + height - 1
         if line < top + margin:
             self.scroll_to(y=max(0, line - margin), animate=False, force=True)
-        elif line > bottom - margin:
-            self.scroll_to(y=line - height + 1 + margin, animate=False, force=True)
+        elif last > bottom - margin:
+            self.scroll_to(y=last - height + 1 + margin, animate=False, force=True)

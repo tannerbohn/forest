@@ -87,8 +87,12 @@ class DoodlePane(Static):
         # reserved); `visibility` is the open/closed switch, mirroring InfoSidebar.
         # `hidden` paints nothing, so no strip lingers when closed.
         self.pane_visible = visible
-        self.styles.visibility = "visible" if visible else "hidden"
-        if visible:
+        self._sync_visibility()
+
+    def _sync_visibility(self):
+        shown = self.pane_visible and not self.app.pane_suppressed(self)
+        self.styles.visibility = "visible" if shown else "hidden"
+        if shown:
             self._apply_border()
             self._refresh_render()
         sync = getattr(self.app, "sync_command_bar_insets", None)

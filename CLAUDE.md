@@ -48,6 +48,7 @@ Config → `ForestApp` loads a tree file → `NoteTree` parses it → `NoteTreeW
 
 - **Context node** — the focused branch. Zooming in/out changes it, changing what's visible.
 - **Multiline rendering** — long notes wrap across screen rows; each wrap segment is its own `VisualRow` (first segment bears the arrow, later ones align under the text).
+- **Inline editing** — adding or editing a note opens `NoteEditor`, a single reusable text area floating over the note. The command bar is only for commands. `NoteTreeWidget.editing_node` says which note is open; its rows are blank and as many as the editor is tall, so the notes below move as the text wraps. **Invariant:** `NoteTreeWidget.place_editor()` is the only place that sets the editor's geometry, and it must run after anything that moves those rows. Side panes that would cover the tree (terminal too narrow to reserve their margin) are hidden during an edit. `ForestApp.commit_edit` / `cancel_edit` end it; navigating away commits.
 - **Node state** — persisted inline per line (see format above): collapse, bookmarks, context flag, creation date.
 
 ## Interaction
@@ -156,7 +157,8 @@ src/
     info_sidebar.py       - InfoSidebar (bookmarks, copied, expiring, journal, search, help)
     doodle_pane.py        - DoodlePane (per-tree doodle canvas)
     command_info_panel.py - CommandInfoPanel (command-mode help)
-    suggesters.py         - MultiPurposeSuggester (command/edit completion)
+    note_editor.py        - NoteEditor (inline note editing)
+    suggesters.py         - CommandSuggester (command completion), edit_hint
 
 trees/                 - note files (intro.txt is the example)
 perspectives/          - persona profiles for :perspective (one .json per person)

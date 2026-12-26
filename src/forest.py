@@ -34,8 +34,9 @@ from utils import (apply_input_substitutions, compose_clock_notify_contents,
 from widgets.command_info_panel import CommandInfoPanel
 from widgets.doodle_pane import DoodlePane
 from widgets.info_sidebar import InfoSidebar
+from widgets.note_editor import NoteEditor
 from widgets.status_bar import StatusBar
-from widgets.suggesters import MultiPurposeSuggester
+from widgets.suggesters import CommandSuggester
 
 # Load configuration from config.json
 config = Config()
@@ -163,7 +164,8 @@ class ForestApp(App):
             self.file_path,
             undo_depth=self.config.undo_depth,
         )
-        self._node_being_edited = None
+        # Side panes that cover the tree because their margin didn't fit.
+        self._overlapping_panes = []
         self._search = SearchState()
 
         self.timer = Timer(self)
@@ -259,9 +261,18 @@ class ForestApp(App):
 
         self.note_tree_widget.styles.margin = (0, tree_sidebar_margin, 0, doodle_margin)
 
+        self._overlapping_panes = []
+        if not sidebar_margin:
+            self._overlapping_panes.append(self.info_sidebar)
+        if not doodle_margin:
+            self._overlapping_panes.append(self.doodle_pane)
+
         self.info_sidebar.apply_layout("right", sidebar_width)
         self.doodle_pane.apply_layout("left", doodle_w)
+        self._sync_panes()
         self.sync_command_bar_insets()
+        # The tree can move without changing size, which sends it no resize.
+        self.call_after_refresh(self.note_tree_widget.place_editor)
 
     def sync_command_bar_insets(self):
         # The side panes live on their own layer, so their docks don't squeeze
@@ -311,7 +322,7 @@ class ForestApp(App):
         # Don't yank the tree out from under an in-progress edit/search; retry on
         # a later tick (baseline untouched, so the change stays pending).
         if (
-            self._node_being_edited is not None
+            self.note_tree_widget.editing_node is not None
             or self.in_search_mode()
             or self.info_sidebar.showing_candidates()
         ):
@@ -395,13 +406,15 @@ class ForestApp(App):
         self.status_bar = StatusBar(id="status-bar")
         yield self.status_bar
 
-        self.edit_suggester = MultiPurposeSuggester(mode="edit")
-        self.command_suggester = MultiPurposeSuggester(mode="command")
+        self.command_suggester = CommandSuggester()
         self.input_widget = Input(id="input-box", suggester=self.command_suggester)
         yield self.input_widget
 
         self.command_info_panel = CommandInfoPanel(id="command-info")
         yield self.command_info_panel
+
+        self.note_editor = NoteEditor(id="note-editor")
+        yield self.note_editor
 
         self.note_tree_widget = NoteTreeWidget(note_tree=self.note_tree, id="note-tree")
         self.note_tree_widget.focus()
@@ -465,29 +478,90 @@ class ForestApp(App):
         self.doodle_pane.set_visible(False)
         self.note_tree_widget.focus()
 
-    def action_edit_note(self):
-        # if the input widget already in use, stop
-        if self.input_widget.display:
+    # ------------------------------------------------------- inline editing
+
+    def action_edit_note(self, select_all: bool = False):
+        """Open the inline editor on the cursor note. `select_all` makes the
+        first keystroke replace the text (a new note's placeholder)."""
+        tree = self.note_tree_widget
+        if self.input_widget.display or tree.editing_node is not None:
             return
-
-        node = self.note_tree_widget.cursor_node
-
+        node = tree.cursor_node
         if not node:
             return
+        tree.editing_node = node
+        self.note_editor.begin(str(node.text), select_all=select_all)
+        self._sync_panes()
+        tree.render()
+        tree._fix_cursor_position(node)
 
-        label_text = str(node.text)
-        # Create an Input widget pre-filled with the current label
-        self._node_being_edited = node
-        # input_widget.id = f"input-{id(node)}"
-        self.input_widget.suggester = self.edit_suggester
-        self.input_widget.display = True
-        self.input_widget.value = label_text
-        self.input_widget.placeholder = ""
-        self.input_widget.focus()
-        self.input_widget.border_title = "Editing..."
-        self.input_widget.border_subtitle = f" {compose_clock_notify_contents()[0]} "
-        # The expiring/archived panel is command-mode only.
-        self.command_info_panel.display = False
+    def commit_edit(self):
+        """Enter: save the inline editor's text to its note and close it. Blank
+        text leaves the note as it was."""
+        node = self.note_tree_widget.editing_node
+        if node is None:
+            return
+        new_text = self.note_editor.text.strip()
+        if new_text:
+            self.note_tree.push_undo(node.parent)
+            node.text = apply_input_substitutions(new_text)
+            node.post_text_update()
+            self.note_tree.has_unsaved_operations = True
+        self._close_editor()
+        # Editing may add/remove/change a #T- timer.
+        if new_text and self.info_sidebar.is_showing_bookmarks():
+            self.info_sidebar.update_data()
+
+    def cancel_edit(self):
+        """Escape: close the inline editor, leaving the note's text alone."""
+        if self.note_tree_widget.editing_node is not None:
+            self._close_editor()
+
+    def _close_editor(self):
+        tree = self.note_tree_widget
+        node = tree.editing_node
+        tree.editing_node = None
+        self.note_editor.display = False
+        self._sync_panes()
+        tree.render()
+        tree._fix_cursor_position(node)
+        tree.focus()
+
+    def indent_edit(self):
+        tree = self.note_tree_widget
+        node = tree.editing_node
+        tree.action_indent()
+        if id(node) not in tree.node_first_row and node.parent.is_collapsed:
+            # Moved under a collapsed note: open it so the edit stays in view.
+            node.parent.is_collapsed = False
+            tree.render()
+            tree._fix_cursor_position(node)
+        if id(node) not in tree.node_first_row:
+            self.commit_edit()
+
+    def deindent_edit(self):
+        tree = self.note_tree_widget
+        # A top-level note would leave the visible branch mid-edit.
+        if tree.editing_node.parent is not self.note_tree.context_node:
+            tree.action_deindent()
+
+    def on_text_area_changed(self, event):
+        if event.text_area is self.note_editor:
+            self.note_tree_widget.editor_text_changed()
+
+    def pane_suppressed(self, pane) -> bool:
+        """Whether an open side pane must stay hidden for now: on terminals too
+        narrow to reserve its margin it covers the tree, and so the editor."""
+        tree = getattr(self, "note_tree_widget", None)
+        return (
+            tree is not None
+            and tree.editing_node is not None
+            and pane in self._overlapping_panes
+        )
+
+    def _sync_panes(self):
+        self.info_sidebar._sync_visibility()
+        self.doodle_pane._sync_visibility()
 
     def action_cycle_side_panel(self):
         logging.info("action_cycle_side_panel called")
@@ -1140,7 +1214,7 @@ class ForestApp(App):
     def on_input_changed(self, event):
         """In command mode, show the typed command's hint (if it has one) in
         the info line under the bar, in place of the usual branch info."""
-        if (event.input is not self.input_widget or self._node_being_edited
+        if (event.input is not self.input_widget
                 or not self.input_widget.display or self._search.active):
             return
         cmd_str = event.value.strip()
@@ -1149,25 +1223,9 @@ class ForestApp(App):
 
     def on_input_submitted(self, event):
         logging.info(f"INPUT SUBMITTED: {event}")
-        if self._node_being_edited:
-            new_text = event.value.strip()
-            if new_text:
-                new_text = apply_input_substitutions(new_text)
-                node = self._node_being_edited
-                self.note_tree.push_undo(node.parent)
-                node.text = new_text
-                node.post_text_update()
-                self.note_tree.has_unsaved_operations = True
-                self.note_tree_widget.render()
-                self.note_tree_widget._fix_cursor_position(node)
-                # Editing may add/remove/change a #T- timer.
-                if self.info_sidebar.is_showing_bookmarks():
-                    self.info_sidebar.update_data()
-            self._node_being_edited = None
-        else:
-            cmd_str = event.value.strip()
-            self.record_command(cmd_str)
-            self._dispatch_command(cmd_str)
+        cmd_str = event.value.strip()
+        self.record_command(cmd_str)
+        self._dispatch_command(cmd_str)
 
         self.input_widget.value = ""
         self.input_widget.display = False
@@ -1183,7 +1241,7 @@ class ForestApp(App):
 
     def action_command_mode(self):
         # if the input widget already in use, stop
-        if self.input_widget.display:
+        if self.input_widget.display or self.note_tree_widget.editing_node is not None:
             return
 
         self.input_widget.offset = (0, 1)
@@ -1212,12 +1270,14 @@ class ForestApp(App):
             logging.info(
                 f"key={event.key} focused={self.focused!r} "
                 f"input.display={self.input_widget.display} "
-                f"node_being_edited={self._node_being_edited is not None} "
+                f"editing={self.note_tree_widget.editing_node is not None} "
                 f"search_matches={len(self._search.matches)}"
             )
 
+        if self.note_tree_widget.editing_node is not None:
+            return  # keys the inline editor didn't use aren't tree shortcuts
+
         if event.key == "escape" and self.input_widget.display:
-            self._node_being_edited = None
             self.reset_history_index()
             self.input_widget.value = ""
             self.input_widget.display = False
@@ -1225,7 +1285,6 @@ class ForestApp(App):
             self.note_tree_widget.focus()
         elif (
             self.input_widget.display
-            and not self._node_being_edited
             and not self._search.active
         ):
             if event.key == "up":
@@ -1236,13 +1295,6 @@ class ForestApp(App):
                 event.prevent_default()
                 event.stop()
                 self.history_down()
-        elif self._node_being_edited:
-            if event.key == "tab":
-                self.note_tree_widget.action_indent()
-                self.input_widget.focus()
-            elif event.key == "shift+tab":
-                self.note_tree_widget.action_deindent()
-                self.input_widget.focus()
         elif event.key == "enter" and not self.input_widget.display:
             self.note_tree_widget.action_add_note()
         elif event.key in "0123456789":

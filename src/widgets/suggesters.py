@@ -4,41 +4,28 @@ import perspectives
 from subtrees import SUBTREES
 
 
-class MultiPurposeSuggester(Suggester):
+def edit_hint(value: str) -> str:
+    """Syntax hint to show after `value` while editing a note."""
+    if value.endswith("#"):
+        return "T- | #sum | #max | #min | #avg"
+    if value.endswith("$"):
+        return "variable=value | $variable_inc=value | $variable_dec=value"
+    return ""
 
-    def __init__(self, mode="command"):
+
+class CommandSuggester(Suggester):
+
+    def __init__(self):
         super().__init__()
-        self.mode = mode  # "command" or "edit"
-        if self.mode == "command":
-            self.placeholder = (
-                "help | run | timer <duration> | insert <name> | "
-                "j+ <text> | collapse | ?/?* <query> | random/random* | sn/sn* [filter] | snr | "
-                "archive set|unset|show|hide | doodle clear | reload | autocomplete | "
-                "perspective <who> [question]"
-            )
-        else:
-            self.placeholder = ""
+        self.placeholder = (
+            "help | run | timer <duration> | insert <name> | "
+            "j+ <text> | collapse | ?/?* <query> | random/random* | sn/sn* [filter] | snr | "
+            "archive set|unset|show|hide | doodle clear | reload | autocomplete | "
+            "perspective <who> [question]"
+        )
 
     async def get_suggestion(self, value: None | str) -> None | str:
 
-        if self.mode == "edit":
-            # Suggestions for editing notes
-            if not value:
-                return None
-
-            # Suggest hashtags
-            if value.endswith("#"):
-                return value + "T- | #sum | #max | #min | #avg"
-
-            # Suggest value syntax
-            if value.endswith("$"):
-                return (
-                    value + "variable=value | $variable_inc=value | $variable_dec=value"
-                )
-
-            return None
-
-        # Command mode suggestions
         if not value:
             # Show all available commands with syntax hints
             return self.placeholder

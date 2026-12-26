@@ -70,7 +70,7 @@ class InfoSidebar(OptionList):
         # background-tint included), so no strip lingers when closed.
         if self._panel_width:
             self.styles.width = self._panel_width
-        if self._open:
+        if self._open and not self.app.pane_suppressed(self):
             self.styles.visibility = "visible"
             self._apply_border()
         else:

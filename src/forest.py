@@ -15,7 +15,6 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.theme import Theme
 from textual.widgets import Footer, Input, Markdown, ProgressBar, Tree
 
 import autocomplete
@@ -143,6 +142,9 @@ class ForestApp(App):
         Binding("backspace", "edit_note()", "Edit note", show=True),
         Binding(":", "command_mode()", "Command mode", show=True),
         Binding("grave_accent", "cycle_side_panel()", "Cycle side panel", show=True),
+        # App-level so they also work while a side panel has focus.
+        Binding("alt+left", "history_back()", "History back", show=False),
+        Binding("alt+right", "history_forward()", "History forward", show=False),
     ]
 
     _MIN_TREE_WIDTH = 50
@@ -158,7 +160,15 @@ class ForestApp(App):
         # Register themes early so they're available before first render
         for theme in THEMES.values():
             self.register_theme(theme)
-        self.theme = self.config.default_theme
+        theme_name = self.config.default_theme
+        if theme_name not in THEMES:
+            logging.warning(f"Unknown default_theme {theme_name!r}, using 'forest'")
+            theme_name = "forest"
+        self.theme = theme_name
+        # Textual's built-in themes lack Forest's variables ($HLF etc.), so
+        # selecting one would crash; offer only Forest's own.
+        for name in set(self.available_themes) - set(THEMES):
+            self.unregister_theme(name)
 
         self.note_tree = NoteTree(
             self.file_path,
@@ -216,6 +226,7 @@ class ForestApp(App):
             )
 
         self._apply_layout()
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
 
         next_id, canvases = self.note_tree.load_doodles_sidecar()
         self._doodle_next_id = next_id
@@ -230,6 +241,12 @@ class ForestApp(App):
         self.note_tree_widget.context_history.seed(
             self.note_tree.context_node, self.note_tree_widget.cursor_node
         )
+
+    def _on_theme_changed(self, _theme) -> None:
+        """Repaint what bakes in theme colors rather than taking them from CSS."""
+        self.note_tree_widget.render()
+        self.info_sidebar.refresh_theme()
+        self.doodle_pane.refresh_theme()
 
     def _allocate_doodle_id(self) -> int:
         i = self._doodle_next_id
@@ -452,23 +469,48 @@ class ForestApp(App):
     def accept_search(self, node):
         """Enter on a search result: commit to it and leave search mode."""
         self.status_bar.search_mode = False
+        origin = self._search.pre_search_position
         self._search.clear()
         self.info_sidebar.hide_search_results()
         if node is not None:
             self.note_tree_widget.update_location(
-                context_node=node.parent, line_node=node
+                context_node=node.parent,
+                line_node=node,
+                leaving=origin if origin[0] is not None else None,
             )
         self.note_tree_widget.focus()
 
     def cancel_search(self):
-        """Escape in search mode: restore the pre-search position."""
+        """Escape in search mode: restore the pre-search position. Nothing was
+        recorded in the context history, so there is nothing to record here."""
         self.status_bar.search_mode = False
         pos = self._search.pre_search_position
         self._search.clear()
         self.info_sidebar.hide_search_results()
         if pos and pos[0] is not None:
-            self.note_tree_widget.update_location(context_node=pos[0], line_node=pos[1])
+            self.note_tree_widget.update_location(
+                context_node=pos[0], line_node=pos[1], record=False
+            )
         self.note_tree_widget.focus()
+
+    def _can_step_history(self) -> bool:
+        return (
+            self.note_tree_widget.editing_node is None
+            and not self.input_widget.display
+        )
+
+    def action_history_back(self):
+        if not self._can_step_history():
+            return
+        if self.in_search_mode():
+            # Previews aren't in the history: back from one is the origin.
+            self.cancel_search()
+        else:
+            self.note_tree_widget.action_history_back()
+
+    def action_history_forward(self):
+        if self._can_step_history() and not self.in_search_mode():
+            self.note_tree_widget.action_history_forward()
 
     def hide_sidebar_focus_tree(self):
         """Escape in a non-search panel: hide the sidebar and doodle pane,
@@ -565,6 +607,9 @@ class ForestApp(App):
 
     def action_cycle_side_panel(self):
         logging.info("action_cycle_side_panel called")
+        if self.in_search_mode():
+            # The results are about to be replaced; stay on the previewed note.
+            self.accept_search(self.note_tree_widget.cursor_node)
         sidebar = self.info_sidebar
         if sidebar.is_open and self.focused is not sidebar:
             # Visible but the cursor is elsewhere: `` ` `` first hands focus back
@@ -668,17 +713,21 @@ class ForestApp(App):
         self,
         nodes,
         title,
-        hl_colors,
         cursor_index=0,
         refresh_state_nodes_on_dismiss=False,
     ):
         self._sticky_note_state = {
             "nodes": nodes,
             "title": title,
-            "hl_colors": hl_colors,
             "cursor_index": cursor_index,
         }
         self.status_bar.has_sticky_recovery = True
+        hl_colors = {
+            0: self.theme_variables.get("HL1", "#039ad7"),
+            1: self.theme_variables.get("HL2", "#dca708"),
+            2: self.theme_variables.get("HL3", "#c44f1f"),
+            3: self.theme_variables.get("HLF", "#039ad7"),
+        }
         screen = StickyNotesScreen(nodes, title_text=title, hl_colors=hl_colors)
         screen._cursor_index = min(cursor_index, max(0, len(nodes) - 1))
 
@@ -730,16 +779,18 @@ class ForestApp(App):
             self.notify("No search results found.")
             return
 
+        # A search started from within another keeps the first one's origin: the
+        # current position is only a preview.
+        if not self._search.active:
+            self._search.pre_search_position = (
+                self.note_tree.context_node,
+                self.note_tree_widget.cursor_node,
+            )
         self._search.query = query
         self._search.context_node = self.note_tree.context_node
         self._search.is_local = not global_scope
         self._search.matches = matching_nodes
         self.status_bar.search_mode = True
-        cursor_node_obj = self.note_tree_widget.cursor_node
-        self._search.pre_search_position = (
-            self.note_tree.context_node,
-            cursor_node_obj,
-        )
         self.info_sidebar.show_search_results(matching_nodes, display_query)
         self._pending_sidebar_focus = True
 
@@ -861,13 +912,7 @@ class ForestApp(App):
             self.notify("No matching notes found.")
             return
 
-        hl_colors = {
-            0: self.theme_variables.get("HL1", "#039ad7"),
-            1: self.theme_variables.get("HL2", "#dca708"),
-            2: self.theme_variables.get("HL3", "#c44f1f"),
-            3: self.theme_variables.get("HLF", "#039ad7"),
-        }
-        self._open_sticky_screen(matched, title, hl_colors)
+        self._open_sticky_screen(matched, title)
 
     def _cmd_snr(self, cmd_str, args_str):
         state = self._sticky_note_state
@@ -894,7 +939,6 @@ class ForestApp(App):
         self._open_sticky_screen(
             valid_nodes,
             state["title"],
-            state["hl_colors"],
             cursor_index=state["cursor_index"],
             refresh_state_nodes_on_dismiss=True,
         )
@@ -1225,6 +1269,9 @@ class ForestApp(App):
         logging.info(f"INPUT SUBMITTED: {event}")
         cmd_str = event.value.strip()
         self.record_command(cmd_str)
+        if self.in_search_mode() and not cmd_str.startswith("?"):
+            # Other commands act on the previewed note, so settle there first.
+            self.accept_search(self.note_tree_widget.cursor_node)
         self._dispatch_command(cmd_str)
 
         self.input_widget.value = ""
@@ -1299,6 +1346,8 @@ class ForestApp(App):
             self.note_tree_widget.action_add_note()
         elif event.key in "0123456789":
             bookmark_node = self.note_tree.bookmarks.get(int(event.key))
+            if bookmark_node and self.in_search_mode():
+                self.cancel_search()  # leave from the origin, not a preview
             self.note_tree_widget.visit_bookmark(int(event.key))
             if bookmark_node:
                 self.info_sidebar.update_data()

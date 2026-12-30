@@ -82,6 +82,10 @@ class DoodlePane(Static):
             self.styles.border_left = border
             self.styles.border_right = no_border
 
+    def refresh_theme(self) -> None:
+        self._apply_border()
+        self._refresh_render()
+
     def set_visible(self, visible: bool):
         # The pane keeps its real width at all times (its margin is permanently
         # reserved); `visibility` is the open/closed switch, mirroring InfoSidebar.

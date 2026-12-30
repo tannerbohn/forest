@@ -396,6 +396,19 @@ class InfoSidebar(OptionList):
             hi = self._first_entry_index(options)
         self._render_options(options, highlight=hi)
 
+    def refresh_theme(self) -> None:
+        """Pick up a theme change in the divider and the current mode's rows.
+        Search results and the autocomplete picker keep their content."""
+        if not self._open:
+            return
+        self._apply_border()
+        if (
+            not self._search_results
+            and self._candidates is None
+            and self.mode_options[self.mode_index] is not None
+        ):
+            self.update_data()
+
     def _index_of_node(self, options, node):
         if node is None:
             return None

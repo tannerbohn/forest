@@ -135,7 +135,9 @@ def _group_nodes_by_branch(nodes):
 class StickyNoteWidget(Static):
     can_focus = True
 
-    def __init__(self, node, hl_colors=None, sticky_colors=None, **kwargs):
+    def __init__(
+        self, node, hl_colors=None, sticky_colors=None, hl_text="#000000", **kwargs
+    ):
         super().__init__(**kwargs)
         self.node = node
         self._flipped = False
@@ -145,11 +147,8 @@ class StickyNoteWidget(Static):
             self._front_text = fc[0]
             self._back_text = fc[1]
         if hl_colors and node.highlight_index is not None:
-            bg = hl_colors[node.highlight_index]
-            fg = "#000000"
-
-            self.styles.background = bg
-            self.styles.color = f"{fg} 90%"
+            self.styles.background = hl_colors[node.highlight_index]
+            self.styles.color = f"{hl_text} 90%"
         else:
             fg, bg = _color_for_text(node.text, sticky_colors or _DEFAULT_STICKY_COLORS)
 
@@ -224,9 +223,9 @@ class BranchRootWidget(StickyNoteWidget):
         return _wrap_and_truncate(path_str, content_width, content_height)
 
     def on_mount(self):
-        bg = self.app.theme_variables.get("SNBGR", "#333333")
-        self.styles.background = bg
-        self.styles.color = "#ffffff 70%"
+        tv = self.app.theme_variables
+        self.styles.background = tv.get("SNBGR", "#333333")
+        self.styles.color = f"{tv.get('foreground', '#ffffff')} 70%"
 
     def on_resize(self, event):
         self.update(self._render_branch_display())
@@ -300,6 +299,9 @@ class StickyNotesScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         sticky_colors = self._get_sticky_colors()
+        # Highlight colors are chosen to read against the theme background, so
+        # the background also reads as text on top of them.
+        hl_text = self.app.theme_variables.get("background", "#000000")
         yield Static(self.title_text, id="sn-title")
         with VerticalScroll():
             with Grid(id="sn-grid"):
@@ -309,7 +311,10 @@ class StickyNotesScreen(ModalScreen):
                         yield BranchRootWidget(ancestor)
                     for node in group_nodes:
                         yield StickyNoteWidget(
-                            node, hl_colors=self.hl_colors, sticky_colors=sticky_colors
+                            node,
+                            hl_colors=self.hl_colors,
+                            sticky_colors=sticky_colors,
+                            hl_text=hl_text,
                         )
 
     def _update_title(self):

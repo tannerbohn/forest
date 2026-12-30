@@ -34,7 +34,6 @@ forest = Theme(
         "age-color-1": "#6b5d45",  # aging bark
         "age-color-2": "#1a1610",  # fading into dark earth
         "age-column-bg": forest_bkg,  # age strip background
-        "find-text-bg": "#4d4130",  # warm amber background for :f matches
         "SNBG0": "#d8c8a0",  # birch bark parchment
         "SNBG1": "#9cc88c",  # moss / fern frond
         "SNBG2": "#e8c060",  # honey lamplight
@@ -52,8 +51,9 @@ forest = Theme(
 forest_light_bkg = "#d4c7ae"  # sunlit parchment
 forest_light = Theme(
     name="forest_light",
+    dark=False,
     primary="#c4b898",  # warm tan for selected line in info table
-    secondary="#0878b8",  # same as HLF
+    secondary="#05568a",  # same as HLF
     foreground="#2a2215",  # dark bark text
     background=forest_light_bkg,  # sunlit parchment
     surface=forest_light_bkg,  # main background
@@ -64,18 +64,17 @@ forest_light = Theme(
         "footer-key-foreground": "#2a2215",
         "input-selection-background": "#2a2215 15%",
         "dim-text": "#a89878",  # faded parchment - completed notes
-        "HL1": "#5a8a3e",  # same as age-color-0 - primary highlight
-        "HLF": "#0878b8",  # focus highlight (H)
-        "HL2": "#a68520",  # deeper gold - ideas
-        "HL3": "#b84f20",  # deeper ember - high importance
+        "HL1": "#365e21",  # same as age-color-0 - primary highlight
+        "HLF": "#05568a",  # focus highlight (H)
+        "HL2": "#6e5204",  # old gold - ideas
+        "HL3": "#94360e",  # deeper ember - high importance
         "cursor-arrow": "#2a2215",  # dark bark indicator
         "default-arrow": "#b8a882",  # lighter warm brown line marker
-        "age-color-0": "#5a8a3e",  # deeper green - fresh notes
+        "age-color-0": "#365e21",  # deep moss - fresh notes
         "age-color-1": "#a89870",  # lighter bark
         "age-color-2": "#c8c0a8",  # fading into background
         "age-column-bg": forest_light_bkg,  # age strip background
-        "find-text-bg": "#c8b878",  # warm amber background for :f matches
-        "SNBG0": "#d8c8a0",  # birch bark parchment
+        "SNBG0": "#f2e8cc",  # pale paper, lighter than the background
         "SNBG1": "#9cc88c",  # moss / fern frond
         "SNBG2": "#e8c060",  # honey lamplight
         "SNBG3": "#d89878",  # autumn terracotta
@@ -92,6 +91,7 @@ forest_light = Theme(
 verve = Theme(
     name="verve",
     primary="#4d2b5e",  # Rich plum; provides a deep but "living" foundation
+    secondary="#9ccfd8",  # same as HLF
     foreground="#e0def4",  # Soft lavender-white; reduces eye strain while maintaining the cool tone
     background="#191724",  # Desaturated midnight; provides high contrast for neon accents
     surface="#191724",  # Consistent deep backdrop
@@ -112,7 +112,6 @@ verve = Theme(
         "age-color-1": "#31748f",  # Deep pine for mid-age
         "age-color-2": "#191724",  # Matching background for oldest notes
         "age-column-bg": "#191724",
-        "find-text-bg": "#3d3460",  # rich purple background for :f matches
         "SNBG0": "#9ccfd8",  # foam green
         "SNBG1": "#eb6f92",  # energetic rose
         "SNBG2": "#f6c177",  # saffron gold
@@ -125,46 +124,6 @@ verve = Theme(
 
 
 # ============================================================================
-# BLUE CRT - cyan phosphor monitor; highlights step up in brightness
-# ============================================================================
-blue_crt_bkg = "#0d171a"  # near-black glass with a faint phosphor glow
-blue_crt = Theme(
-    name="blue_crt",
-    primary="#0d3a45",  # dim cyan wash for selected line in info table
-    secondary="#08a7ee",  # the guiding color
-    foreground="#08a7ee",  # lit phosphor - the guiding color itself
-    background=blue_crt_bkg,  # background margins color
-    surface=blue_crt_bkg,  # main background
-    panel="#0e2a30",  # lifted glow for header/footer
-    variables={
-        "block-cursor-text-style": "none",
-        "block-cursor-blurred-text-style": "none",
-        "footer-key-foreground": "#14f7ff",
-        "input-selection-background": "#08a7ee 20%",
-        "dim-text": "#1a5566",  # burnt-in, barely lit - completed notes
-        "HL1": "#14f7ff",  # same as age-color-0 - primary highlight
-        "HLF": "#14f7ff",  # focus highlight (H)
-        "HL2": "#7ffaff",  # brighter - ideas
-        "HL3": "#e8fdff",  # white-hot beam bloom - high importance
-        "cursor-arrow": "#e8fdff",  # current-line indicator
-        "default-arrow": "#245f6e",  # low-profile line marker
-        "age-color-0": "#14f7ff",  # bright phosphor - fresh notes
-        "age-color-1": "#245f6e",  # aging
-        "age-color-2": "#0d2126",  # faded into the glass
-        "age-column-bg": blue_crt_bkg,  # age strip background
-        "find-text-bg": "#153f49",  # cyan wash for :f matches
-        "SNBG0": "#02c7e6",
-        "SNBG1": "#7fe2f2",
-        "SNBG2": "#4fb8cc",
-        "SNBG3": "#a8ecf7",
-        "SNBG4": "#2d8c9e",
-        "SNBG5": "#d6f7fd",
-        "SNBGR": "#0e2b30",  # lifted glow (matches panel)
-    },
-)
-
-
-# ============================================================================
 # Theme Registry
 # ============================================================================
 # All available themes - these will be registered with Textual
@@ -172,7 +131,6 @@ THEMES = {
     "forest": forest,
     "forest_light": forest_light,
     "verve": verve,
-    "blue_crt": blue_crt,
 }
 
 # ============================================================================
@@ -187,7 +145,7 @@ THEMES = {
 #
 # Note: Patterns are applied in order
 TEXT_COLOR_REGEX_LIST = [
-    (r"^ (\!.*)", "#919191"),
+    (r"^ (\!.*)", "dim"),
     (r"\b\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?\b", "dim"),
     (r"\*.*\*", "bold"),
     (r"^ (>.*)", "dim"),

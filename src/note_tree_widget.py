@@ -106,8 +106,6 @@ class NoteTreeWidget(ScrollView):
         Binding("Y", "yank_subtree()", "Yank subtree to clipboard", show=False),
         Binding("r", "renew_expiry()", "Renew expiry", show=False),
         Binding("?", "next_question()", "Next open question", show=False),
-        Binding("alt+left", "history_back()", "History back", show=False),
-        Binding("alt+right", "history_forward()", "History forward", show=False),
     ]
 
     def __init__(self, note_tree: NoteTree, id: str):
@@ -378,13 +376,18 @@ class NoteTreeWidget(ScrollView):
         self.refresh()
         return True
 
-    def update_location(self, context_node, line_node=None, record=True):
+    def update_location(
+        self, context_node, line_node=None, record=True, leaving=None
+    ):
         """The single navigation primitive: change the visible context, place
         the cursor, and record the move in the browser-style context history.
 
         `line_node` is the cursor target in the new context; None (the default)
         places the cursor at the top. `record=False` suppresses history — used
         for search previews and when replaying history via back/forward.
+        `leaving` is the (context, cursor) position to record as the one being
+        left; it defaults to the current one, but an accepted search passes its
+        starting point, since previews have already moved the view.
 
         Because this is the only method that changes context, history recording
         lives here alone: it captures the cursor being left (so back restores it)
@@ -395,7 +398,7 @@ class NoteTreeWidget(ScrollView):
             self.app.commit_edit()
         if record:
             self.context_history.mark_leaving(
-                self.note_tree.context_node, self.cursor_node
+                *(leaving or (self.note_tree.context_node, self.cursor_node))
             )
         self.note_tree.update_context(context_node)
         self.render()
@@ -922,6 +925,12 @@ class NoteTreeWidget(ScrollView):
             if self.note_tree.context_node.depth > 0:
                 _node = self.note_tree.context_node
                 self.update_location(_node.parent, _node)
+
+    def on_focus(self, event):
+        """Focus returning to the tree mid-search (a click, leaving the command
+        bar) ends the search on the note being previewed."""
+        if self.screen.focused is self and self.app.in_search_mode():
+            self.app.accept_search(self.cursor_node)
 
     def on_mouse_scroll_down(self, event):
         event.prevent_default()

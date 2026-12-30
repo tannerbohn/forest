@@ -81,7 +81,7 @@ Categories of interaction: navigation/zoom (arrows), editing, highlight/done cyc
 
 ### Context history
 - Browser-style back/forward over context changes (`alt+left`/`alt+right`). In-memory only, not persisted. Owned by `NoteTreeWidget` as `context_history` (`context_history.py`).
-- **Invariant:** `NoteTreeWidget.update_location(context_node, line_node=None, record=True)` is the single navigation primitive — the only method that changes the context — so all history logic lives there. Every navigation (zoom, bookmark jump, accepted search, `[[path]]` follow, random) routes through it. Search-result *cycling* previews with `record=False` and is not recorded; only a selected result is. Stale entries (nodes removed by delete/undo) are skipped.
+- **Invariant:** `NoteTreeWidget.update_location(context_node, line_node=None, record=True, leaving=None)` is the single navigation primitive — the only method that changes the context — so all history logic lives there. Every navigation (zoom, bookmark jump, accepted search, `[[path]]` follow, random) routes through it. Search-result *cycling* previews with `record=False` and is not recorded; only a selected result is, with the pre-search position (`leaving`) recorded as the place left. Cancelling a search leaves the history untouched. A search must not outlive its results list: Escape, `alt+left` or visiting a bookmark cancels it; leaving any other way (clicking the tree, `` ` ``, running another command) accepts the previewed note. Stale entries (nodes removed by delete/undo) are skipped.
 
 ### Bookmarks
 - Digit `0`-`9` visits a slot; `shift`+digit assigns a bookmark to the cursor note. Assigning to an occupied slot displaces its holder; repeating it on the same note releases the slot. Shown with 💠 in the left margin.
@@ -90,7 +90,7 @@ Categories of interaction: navigation/zoom (arrows), editing, highlight/done cyc
 - `:j+ <text>` adds a timestamped entry, auto-creating Journal → Year → Month hierarchy. Entries formatted `[YYYY-MM-DD HH:MM] text`.
 
 ### Search
-- `:?<query>` (local), `:?*<query>` / `:??<query>` (global), `:?` (empty → notes similar to the cursor). Trigram similarity (`utils.py`); path matching with `>` (e.g. `?Parent>Child`). Arrows navigate results, Enter accepts, Escape cancels.
+- `:?<query>` (local), `:?*<query>` / `:??<query>` (global), `:?` (empty → notes similar to the cursor). Trigram similarity (`utils.py`), with query searches slightly favouring shallower notes; path matching with `>` (e.g. `?Parent>Child`). Arrows navigate results, Enter accepts, Escape cancels.
 
 ### Subtrees
 - `:insert <name>` inserts a predefined template (defined in `subtrees.py`).
@@ -168,4 +168,4 @@ config.json.example    - template
 
 ## Theme
 
-Custom `forest_theme` (`forest.py`) with a warm brown/orange palette; variables include highlight (HL1-3) and age-gradient colors. Additional themes in `themes.py`.
+All themes live in `themes.py` (`THEMES`); the default, `forest`, is a warm brown palette. Every theme must define the same `variables` (highlights HL1-3/HLF, age gradient, sticky-note colors), because the CSS and widgets rely on them; Textual's built-in themes lack them and are unregistered at startup.

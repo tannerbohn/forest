@@ -15,6 +15,9 @@ from utils import (add_subtree, convert_to_nested_list, normalize_indentation,
 # Matches inline metadata suffix like " @{2026-03-05,b7,x}" at end of line
 METADATA_RE = re.compile(r"\s+@\{([^}]+)\}$")
 
+# Search scores fade by this factor per level, so near-ties favour shallower notes
+SEARCH_DEPTH_DECAY = 0.99
+
 # import pyclip
 
 
@@ -775,6 +778,7 @@ class NoteTree:
         coverage_weight=0.5,
         threshold=0.05,
         regex_prefilter=None,
+        depth_decay=1.0,
     ):
         """Score and rank nodes by trigram similarity to query_text.
 
@@ -803,9 +807,12 @@ class NoteTree:
             threshold: Minimum score to include.
             regex_prefilter: If set, compiled regex. Nodes with short text
                              (< 20 chars) that don't match are skipped.
+            depth_decay: Per-level factor applied to scores for ordering only
+                         (1.0 = depth ignored).  The threshold and returned
+                         scores are undiscounted.
 
         Returns:
-            List of (node, score) tuples, sorted by score descending.
+            List of (node, score) tuples, best first.
         """
         if text_fn is None:
             text_fn = lambda n: n.text
@@ -821,7 +828,7 @@ class NoteTree:
             if score >= threshold:
                 scored.append((node, score))
 
-        scored.sort(key=lambda t: -t[1])
+        scored.sort(key=lambda t: -t[1] * depth_decay ** t[0].depth)
         return scored
 
     def get_entries_matching_regex(
@@ -873,6 +880,9 @@ class NoteTree:
         don't literally contain the query pattern, avoiding false positives
         from tiny texts whose few trigrams happen to overlap.
 
+        Scores fade slightly with depth (SEARCH_DEPTH_DECAY), so of two about
+        equally good matches the one closer to the root comes first.
+
         When match_path=True (triggered by ">" in the query, or :run following
         a [[path]] reference), the full ancestor path of each node is scored
         instead of just node.text.
@@ -905,6 +915,7 @@ class NoteTree:
             coverage_weight=0.75,
             threshold=threshold,
             regex_prefilter=pattern,
+            depth_decay=SEARCH_DEPTH_DECAY,
         )
         return [node for node, _score in ranked]
 

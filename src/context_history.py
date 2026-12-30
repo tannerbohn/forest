@@ -23,14 +23,17 @@ class ContextHistory:
         context we're about to leave, so stepping back restores that position
         rather than the (stale) cursor captured when we first arrived.
 
-        Guarded by context identity: if the current context no longer matches
-        the current entry (e.g. a search preview has drifted the context), the
-        entry is left untouched.
+        If the current entry is for some other context, the context changed
+        without being recorded (journal entry, undo, external reload), so the
+        position being left gets an entry of its own.
         """
-        if 0 <= self._index < len(self._entries):
-            ctx, _ = self._entries[self._index]
-            if ctx is context_node:
-                self._entries[self._index] = (context_node, cursor_node)
+        if (
+            0 <= self._index < len(self._entries)
+            and self._entries[self._index][0] is context_node
+        ):
+            self._entries[self._index] = (context_node, cursor_node)
+        else:
+            self.record(context_node, cursor_node)
 
     def record(self, context_node, cursor_node):
         """Append a committed destination.
